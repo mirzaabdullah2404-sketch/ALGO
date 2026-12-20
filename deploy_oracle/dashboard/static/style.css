@@ -1,0 +1,752 @@
+/* ==========================================================================
+   LiquiditySweep Paper Trading Desk — Component Styles (100% Tokenized)
+   ========================================================================== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  height: 100%;
+  overflow-x: clip;
+  background: var(--surface-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--surface-canvas);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-hairline);
+  border-radius: var(--primitive-radius-sm);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}
+
+/* Numeric tabular alignment everywhere */
+.clock-readout,
+.hero-metric,
+.hero-sub,
+.metric-val,
+.ohlc-group,
+.key-levels-group,
+.rule-row strong,
+.desk-table td.num,
+.desk-table th.num,
+.wl-range,
+.tab-count,
+.equity-strip strong {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==========================================================================
+   Top Desk Bar
+   ========================================================================== */
+.topbar {
+  height: var(--topbar-height);
+  background: var(--topbar-bg);
+  border-bottom: 1px solid var(--border-hairline);
+  padding: 0 var(--primitive-space-4);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--primitive-space-4);
+  position: sticky;
+  top: 0;
+  z-index: 40;
+}
+
+.topbar-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-mark {
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--primitive-radius-sm);
+  background: var(--surface-elevated);
+}
+
+.brand-mark span {
+  flex: 1;
+  background: var(--intent-accent);
+  border-radius: 1px;
+}
+.brand-mark span:nth-child(1) { height: 45%; opacity: 0.55; }
+.brand-mark span:nth-child(2) { height: 100%; }
+.brand-mark span:nth-child(3) { height: 70%; opacity: 0.8; }
+
+.brand-name {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
+.mode-tag {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--intent-accent-hover);
+  background: var(--intent-accent-soft);
+  border: 1px solid var(--intent-accent-border);
+  padding: 2px 8px;
+  border-radius: var(--primitive-radius-pill);
+}
+
+.topbar-sessions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.session-pill {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-subtle);
+  padding: 3px 9px;
+  border-radius: var(--primitive-radius-sm);
+  border: 1px solid transparent;
+}
+
+.session-pill.is-active {
+  color: var(--intent-accent-hover);
+  background: var(--intent-accent-soft);
+  border-color: var(--intent-accent-border);
+}
+
+.session-active-text {
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.topbar-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.clock-readout {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.status-pill {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 10px;
+  border-radius: var(--primitive-radius-pill);
+  border: 1px solid var(--border-hairline);
+}
+
+.status-live {
+  color: var(--intent-bull);
+  background: var(--intent-bull-soft);
+  border-color: var(--intent-bull-border);
+}
+
+.status-offline {
+  color: var(--intent-bear);
+  background: var(--intent-bear-soft);
+  border-color: var(--intent-bear-border);
+}
+
+/* ==========================================================================
+   3-Column Trading Desk Workbench
+   ========================================================================== */
+.workbench {
+  display: grid;
+  grid-template-columns: var(--watchlist-width) minmax(0, 1fr) var(--telemetry-width);
+  min-height: calc(100vh - var(--topbar-height));
+  background: var(--surface-canvas);
+}
+
+/* ==========================================================================
+   Left Rail: Watchlist
+   ========================================================================== */
+.watchlist-rail {
+  background: var(--surface-panel);
+  border-right: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+}
+
+.rail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.rail-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.count-chip {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-numeric);
+}
+
+.watchlist-items {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.symbol-card-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border-hairline);
+  border-left: 2px solid transparent;
+  padding: 10px 14px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.symbol-card-item:hover {
+  background: var(--surface-hover);
+}
+
+.symbol-card-item.selected {
+  background: var(--surface-elevated);
+  border-left-color: var(--intent-accent);
+}
+
+.wl-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wl-symbol {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.wl-row-mid {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.wl-range {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.wl-poi {
+  font-size: 11px;
+  color: var(--intent-accent);
+  font-family: var(--font-numeric);
+}
+
+/* ==========================================================================
+   Center Stage: Chart + Operations Dock
+   ========================================================================== */
+.center-stage {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--surface-canvas);
+}
+
+.chart-panel {
+  background: var(--surface-panel);
+  border-bottom: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+}
+
+.chart-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.chart-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.active-symbol {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.state-chip {
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-hairline);
+  padding: 2px 8px;
+  border-radius: var(--primitive-radius-sm);
+}
+
+.tf-group {
+  display: inline-flex;
+  background: var(--surface-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--primitive-radius-md);
+  padding: 2px;
+  gap: 2px;
+}
+
+.tf-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--primitive-radius-sm);
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  font-family: var(--font-numeric);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.tf-btn:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+.tf-btn.active {
+  background: var(--btn-active-bg);
+  color: var(--btn-active-text);
+  border-color: var(--btn-active-border);
+}
+
+.zone-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.legend-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--primitive-radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-elevated);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 0.12s ease, border-color 0.12s ease;
+}
+
+.legend-toggle:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.legend-toggle:not(.is-on) {
+  opacity: 0.42;
+  background: transparent;
+}
+
+.swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.swatch-asian { background: var(--intent-accent); }
+.swatch-bull { background: var(--intent-bull); }
+.swatch-bear { background: var(--intent-bear); }
+.swatch-mid { background: var(--intent-warn); }
+
+.refresh-btn {
+  margin-left: 6px;
+  padding: 4px 10px;
+  border-radius: var(--primitive-radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--btn-bg);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.refresh-btn:hover {
+  background: var(--btn-bg-hover);
+  border-color: var(--intent-accent);
+}
+
+.refresh-btn:active {
+  background: var(--btn-active-bg);
+  color: var(--btn-active-text);
+}
+
+.levels-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 7px 16px;
+  background: var(--surface-elevated);
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ohlc-group,
+.key-levels-group {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.ohlc-group strong,
+.key-levels-group strong {
+  color: var(--text-primary);
+  font-weight: 500;
+  margin-left: 3px;
+}
+
+.val-accent { color: var(--intent-accent-hover) !important; }
+.val-bull, .text-bull { color: var(--intent-bull) !important; }
+.val-bear, .text-bear { color: var(--intent-bear) !important; }
+.text-emerald { color: var(--intent-accent-hover) !important; }
+
+.chart-canvas {
+  width: 100%;
+  height: 430px;
+  background: var(--surface-panel);
+}
+
+/* ==========================================================================
+   Bottom Tabbed Operations Dock
+   ========================================================================== */
+.dock-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-panel);
+  min-height: 260px;
+}
+
+.dock-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--surface-elevated);
+}
+
+.dock-tab {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 10px 14px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dock-tab:hover {
+  color: var(--text-primary);
+}
+
+.dock-tab.active {
+  color: var(--text-primary);
+  border-bottom-color: var(--intent-accent);
+}
+
+.tab-count {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: var(--primitive-radius-pill);
+  background: var(--surface-panel);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+}
+
+.dock-pane {
+  display: none;
+  flex: 1;
+  flex-direction: column;
+}
+
+.dock-pane.active {
+  display: flex;
+}
+
+.table-scroll {
+  overflow: auto;
+  flex: 1;
+}
+
+.desk-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.desk-table th {
+  position: sticky;
+  top: 0;
+  background: var(--table-header-bg);
+  color: var(--text-muted);
+  font-weight: 500;
+  text-align: left;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+  white-space: nowrap;
+}
+
+.desk-table td {
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.desk-table th.num,
+.desk-table td.num {
+  text-align: right;
+}
+
+.desk-table tbody tr:hover {
+  background: var(--table-row-hover);
+}
+
+.empty-cell {
+  text-align: center;
+  padding: 28px 16px !important;
+  color: var(--text-muted) !important;
+}
+
+.view-chart-btn {
+  background: var(--btn-bg);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--primitive-radius-sm);
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.view-chart-btn:hover {
+  background: var(--btn-bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.equity-strip {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.equity-canvas {
+  width: 100%;
+  height: 220px;
+  background: var(--surface-panel);
+}
+
+/* ==========================================================================
+   Right Rail: Telemetry & Guardrails
+   ========================================================================== */
+.telemetry-rail {
+  background: var(--surface-panel);
+  border-left: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+}
+
+.rail-block {
+  padding: 16px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.block-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+}
+
+.hero-metric {
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  line-height: 1.15;
+}
+
+.hero-sub {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.metric-list,
+.rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.metric-row,
+.rule-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.metric-key,
+.rule-row span {
+  color: var(--text-muted);
+}
+
+.metric-val,
+.rule-row strong {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+/* ==========================================================================
+   Semantic Badges
+   ========================================================================== */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--primitive-radius-sm);
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid transparent;
+}
+
+.badge-bull {
+  color: var(--intent-bull);
+  background: var(--intent-bull-soft);
+  border-color: var(--intent-bull-border);
+}
+
+.badge-bear {
+  color: var(--intent-bear);
+  background: var(--intent-bear-soft);
+  border-color: var(--intent-bear-border);
+}
+
+.badge-neutral {
+  color: var(--text-muted);
+  background: var(--surface-elevated);
+  border-color: var(--border-hairline);
+}
+
+/* ==========================================================================
+   Responsive & Reduced Motion
+   ========================================================================== */
+@media (max-width: 1280px) {
+  .workbench {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+  .telemetry-rail {
+    grid-column: 1 / -1;
+    border-left: none;
+    border-top: 1px solid var(--border-hairline);
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  }
+  .rail-block {
+    border-bottom: none;
+    border-right: 1px solid var(--border-hairline);
+  }
+}
+
+@media (max-width: 860px) {
+  .topbar-sessions {
+    display: none;
+  }
+  .workbench {
+    grid-template-columns: 1fr;
+  }
+  .watchlist-rail {
+    border-right: none;
+    border-bottom: 1px solid var(--border-hairline);
+    max-height: 240px;
+  }
+  .chart-canvas {
+    height: 340px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

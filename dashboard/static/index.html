@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LiquiditySweep — Paper Trading Desk</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/tokens.css?v=20261219e">
+  <link rel="stylesheet" href="/static/style.css?v=20261219e">
+  <script src="/static/lightweight-charts.js?v=20261219e"></script>
+  <script src="/static/zone-overlay.js?v=20261219e"></script>
+</head>
+<body>
+
+  <!-- Top Desk Bar -->
+  <header class="topbar">
+    <div class="topbar-brand">
+      <div class="brand-mark" aria-hidden="true">
+        <span></span><span></span><span></span>
+      </div>
+      <span class="brand-name">LiquiditySweep</span>
+      <span class="mode-tag">Demo Paper v2.4</span>
+    </div>
+
+    <div class="topbar-sessions" aria-label="Trading sessions">
+      <span class="session-pill" id="sess-asian">Asian</span>
+      <span class="session-pill" id="sess-london">London</span>
+      <span class="session-pill" id="sess-nyam">NY AM</span>
+      <span class="session-pill" id="sess-nypm">NY PM</span>
+      <span class="session-active-text" id="nav-session-label">Standby</span>
+    </div>
+
+    <div class="topbar-status">
+      <span class="clock-readout" id="utc-clock">00:00:00 UTC</span>
+      <span class="status-pill status-live" id="connection-status">Connected</span>
+    </div>
+  </header>
+
+  <!-- 3-Column Trading Desk Workbench -->
+  <div class="workbench">
+
+    <!-- Left Rail: 10-Pair Watchlist -->
+    <aside class="watchlist-rail" aria-label="Monitored symbols">
+      <div class="rail-header">
+        <h2 class="rail-title">Watchlist</h2>
+        <span class="count-chip" id="allowed-symbols-count">10 pairs</span>
+      </div>
+      <div class="watchlist-items" id="symbols-universe-container" role="listbox" aria-label="Select trading symbol">
+        <!-- Populated dynamically by app.js -->
+      </div>
+    </aside>
+
+    <!-- Center Stage: Primary Chart + Tabbed Operations Dock -->
+    <main class="center-stage">
+
+      <!-- Chart Workspace -->
+      <section class="chart-panel" aria-label="Price chart and zones">
+        <div class="chart-toolbar">
+          <div class="chart-identity">
+            <h1 class="active-symbol" id="current-active-symbol">EURUSD</h1>
+            <span class="badge badge-neutral" id="current-active-bias">Neutral</span>
+            <span class="state-chip" id="chart-state-badge">Waiting</span>
+          </div>
+
+          <div class="tf-group" role="tablist" aria-label="Chart timeframe">
+            <button class="tf-btn active" data-tf="1M" type="button">1M</button>
+            <button class="tf-btn" data-tf="5M" type="button">5M</button>
+            <button class="tf-btn" data-tf="15M" type="button">15M</button>
+            <button class="tf-btn" data-tf="1H" type="button">1H</button>
+            <button class="tf-btn" data-tf="2H" type="button">2H</button>
+          </div>
+
+          <div class="zone-legend" role="group" aria-label="Toggle chart markings">
+            <button class="legend-toggle is-on" data-layer="asian" aria-pressed="true" type="button">
+              <i class="swatch swatch-asian"></i>Asian
+            </button>
+            <button class="legend-toggle is-on" data-layer="bullPoi" aria-pressed="true" type="button">
+              <i class="swatch swatch-bull"></i>Bull POI
+            </button>
+            <button class="legend-toggle is-on" data-layer="bearPoi" aria-pressed="true" type="button">
+              <i class="swatch swatch-bear"></i>Bear POI
+            </button>
+            <button class="legend-toggle is-on" data-layer="midlines" aria-pressed="true" type="button">
+              <i class="swatch swatch-mid"></i>50% Mid
+            </button>
+            <button class="refresh-btn" id="refresh-chart-btn" title="Refresh data and resize chart" type="button">
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        <!-- OHLC & Key Levels Strip -->
+        <div class="levels-strip">
+          <div class="ohlc-group">
+            <span>O <strong id="leg-open">—</strong></span>
+            <span>H <strong id="leg-high">—</strong></span>
+            <span>L <strong id="leg-low">—</strong></span>
+            <span>C <strong id="leg-close">—</strong></span>
+            <span id="leg-change" class="chg-val">0.00%</span>
+          </div>
+          <div class="key-levels-group">
+            <span>Asian <strong class="val-accent" id="sub-asian-range">—</strong></span>
+            <span>Nearest POI <strong class="val-bull" id="sub-poi-range">—</strong></span>
+          </div>
+        </div>
+
+        <!-- Candlestick Canvas -->
+        <div class="chart-canvas" id="candlestick-chart-container"></div>
+      </section>
+
+      <!-- Bottom Tabbed Operations Dock -->
+      <section class="dock-panel" aria-label="Scanner, orders, and equity">
+        <div class="dock-tabs" role="tablist">
+          <button class="dock-tab active" data-tab="scanner" role="tab" aria-selected="true" type="button">
+            Pairs &amp; Zones
+          </button>
+          <button class="dock-tab" data-tab="orders" role="tab" aria-selected="false" type="button">
+            Paper Orders <span class="tab-count" id="trade-count-badge">0</span>
+          </button>
+          <button class="dock-tab" data-tab="equity" role="tab" aria-selected="false" type="button">
+            Equity Curve
+          </button>
+        </div>
+
+        <!-- Tab 1: Active Pairs & Zone Scanner -->
+        <div class="dock-pane active" id="pane-scanner" role="tabpanel">
+          <div class="table-scroll">
+            <table class="desk-table" id="active-pairs-table">
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th>State</th>
+                  <th>HTF Bias</th>
+                  <th>Asian Range</th>
+                  <th class="num">Pts</th>
+                  <th>Active POI</th>
+                  <th>POIs</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="active-pairs-tbody">
+                <tr>
+                  <td colspan="8" class="empty-cell">Loading monitored pairs from MT5 bridge…</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Tab 2: Paper Orders -->
+        <div class="dock-pane" id="pane-orders" role="tabpanel">
+          <div class="table-scroll">
+            <table class="desk-table" id="trades-table">
+              <thead>
+                <tr>
+                  <th>Ticket</th>
+                  <th>Symbol</th>
+                  <th>Side</th>
+                  <th class="num">Lots</th>
+                  <th class="num">Entry</th>
+                  <th class="num">SL</th>
+                  <th class="num">TP</th>
+                  <th class="num">PnL</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="trades-tbody">
+                <tr>
+                  <td colspan="9" class="empty-cell">No paper orders in the current session. Waiting for Kill Zone setup.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Tab 3: Equity Curve -->
+        <div class="dock-pane" id="pane-equity" role="tabpanel">
+          <div class="equity-strip">
+            <span>Equity <strong class="val-accent" id="leg-equity">—</strong></span>
+            <span>Balance <strong id="leg-balance">—</strong></span>
+          </div>
+          <div class="equity-canvas" id="equity-chart-container"></div>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- Right Rail: Account Telemetry & Paper Engine Rules -->
+    <aside class="telemetry-rail" aria-label="Account telemetry">
+
+      <section class="rail-block">
+        <div class="block-label">Current Equity</div>
+        <div class="hero-metric" id="stat-equity">—</div>
+        <div class="hero-sub">
+          Floating PnL <strong id="stat-floating-pnl">$0.00</strong>
+        </div>
+      </section>
+
+      <section class="rail-block metric-list">
+        <div class="metric-row">
+          <span class="metric-key">Account Balance</span>
+          <span class="metric-val" id="stat-balance">—</span>
+        </div>
+        <div class="metric-row">
+          <span class="metric-key">Free Margin</span>
+          <span class="metric-val" id="stat-free-margin">—</span>
+        </div>
+        <div class="metric-row">
+          <span class="metric-key">Realized PnL</span>
+          <span class="metric-val" id="stat-net-pnl">$0.00</span>
+        </div>
+        <div class="metric-row">
+          <span class="metric-key">Win Rate</span>
+          <span class="metric-val" id="stat-win-rate">0.0%</span>
+        </div>
+        <div class="metric-row">
+          <span class="metric-key">Open Positions</span>
+          <span class="metric-val" id="stat-open-trades">0</span>
+        </div>
+        <div class="metric-row">
+          <span class="metric-key">Closed Deals</span>
+          <span class="metric-val" id="stat-closed-trades">0</span>
+        </div>
+      </section>
+
+      <section class="rail-block">
+        <div class="block-label">Risk Guardrails</div>
+        <div class="rule-list">
+          <div class="rule-row"><span>Risk per trade</span><strong>1.0%</strong></div>
+          <div class="rule-row"><span>Daily trade cap</span><strong>4 max</strong></div>
+          <div class="rule-row"><span>Max open risk</span><strong>3.0%</strong></div>
+          <div class="rule-row"><span>Currency exposure</span><strong>2 max</strong></div>
+          <div class="rule-row"><span>Execution mode</span><strong class="val-accent">Demo only</strong></div>
+        </div>
+      </section>
+
+      <section class="rail-block">
+        <div class="block-label">Session Windows (NY)</div>
+        <div class="rule-list">
+          <div class="rule-row"><span>Asian Range</span><strong>20:00 – 00:00</strong></div>
+          <div class="rule-row"><span>Kill Zone</span><strong>02:00 – 17:00</strong></div>
+          <div class="rule-row"><span>Daily Reset</span><strong>20:00</strong></div>
+        </div>
+      </section>
+
+    </aside>
+
+  </div>
+
+  <script src="/static/app.js?v=20261219e"></script>
+</body>
+</html>

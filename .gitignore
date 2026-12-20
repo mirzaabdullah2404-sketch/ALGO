@@ -1,0 +1,20 @@
+# Secrets & SSH Keys (never commit)
+*.key
+*.pem
+*.ppk
+.env
+
+# Runtime Databases, Logs & Backups
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.log
+*.zip
+
+# Python & OS Artifacts
+__pycache__/
+*.pyc
+.venv/
+venv/
+.DS_Store
+Thumbs.db

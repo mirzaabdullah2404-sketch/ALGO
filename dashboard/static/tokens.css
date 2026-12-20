@@ -1,0 +1,105 @@
+/* ==========================================================================
+   LiquiditySweep Design System — Three-Layer Token Architecture
+   Layer 1: Primitives -> Layer 2: Semantic -> Layer 3: Component
+   ========================================================================== */
+
+:root {
+  /* ------------------------------------------------------------------------
+     LAYER 1: PRIMITIVE TOKENS
+     ------------------------------------------------------------------------ */
+  --primitive-slate-950: #0b0f14;
+  --primitive-slate-900: #11161e;
+  --primitive-slate-850: #161c26;
+  --primitive-slate-800: #1c2430;
+  --primitive-slate-750: #242e3d;
+  --primitive-slate-700: #2f3c4f;
+
+  --primitive-ink-100: #eef2f6;
+  --primitive-ink-300: #b7c2d0;
+  --primitive-ink-400: #8794a6;
+  --primitive-ink-600: #5a6678;
+
+  --primitive-teal-500: #2ab7a9;
+  --primitive-teal-400: #45cbbd;
+  --primitive-teal-bg: rgba(42, 183, 169, 0.12);
+  --primitive-teal-border: rgba(42, 183, 169, 0.32);
+
+  --primitive-jade-500: #2ecc8f;
+  --primitive-jade-bg: rgba(46, 204, 143, 0.12);
+  --primitive-jade-border: rgba(46, 204, 143, 0.30);
+
+  --primitive-crimson-500: #e55353;
+  --primitive-crimson-bg: rgba(229, 83, 83, 0.12);
+  --primitive-crimson-border: rgba(229, 83, 83, 0.30);
+
+  --primitive-amber-500: #d9a441;
+  --primitive-amber-bg: rgba(217, 164, 65, 0.12);
+
+  --primitive-font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --primitive-font-mono: "IBM Plex Mono", "JetBrains Mono", "Consolas", monospace;
+
+  --primitive-space-1: 4px;
+  --primitive-space-2: 8px;
+  --primitive-space-3: 12px;
+  --primitive-space-4: 16px;
+  --primitive-space-5: 20px;
+  --primitive-space-6: 24px;
+
+  --primitive-radius-sm: 4px;
+  --primitive-radius-md: 6px;
+  --primitive-radius-lg: 8px;
+  --primitive-radius-pill: 9999px;
+
+  /* ------------------------------------------------------------------------
+     LAYER 2: SEMANTIC TOKENS
+     ------------------------------------------------------------------------ */
+  --surface-canvas: var(--primitive-slate-950);
+  --surface-panel: var(--primitive-slate-900);
+  --surface-elevated: var(--primitive-slate-850);
+  --surface-hover: var(--primitive-slate-800);
+
+  --border-hairline: var(--primitive-slate-750);
+  --border-strong: var(--primitive-slate-700);
+  --border-focus: var(--primitive-teal-500);
+
+  --text-primary: var(--primitive-ink-100);
+  --text-secondary: var(--primitive-ink-300);
+  --text-muted: var(--primitive-ink-400);
+  --text-subtle: var(--primitive-ink-600);
+
+  --intent-accent: var(--primitive-teal-500);
+  --intent-accent-hover: var(--primitive-teal-400);
+  --intent-accent-soft: var(--primitive-teal-bg);
+  --intent-accent-border: var(--primitive-teal-border);
+
+  --intent-bull: var(--primitive-jade-500);
+  --intent-bull-soft: var(--primitive-jade-bg);
+  --intent-bull-border: var(--primitive-jade-border);
+
+  --intent-bear: var(--primitive-crimson-500);
+  --intent-bear-soft: var(--primitive-crimson-bg);
+  --intent-bear-border: var(--primitive-crimson-border);
+
+  --intent-warn: var(--primitive-amber-500);
+  --intent-warn-soft: var(--primitive-amber-bg);
+
+  --font-ui: var(--primitive-font-sans);
+  --font-numeric: var(--primitive-font-mono);
+
+  /* ------------------------------------------------------------------------
+     LAYER 3: COMPONENT TOKENS
+     ------------------------------------------------------------------------ */
+  --topbar-height: 52px;
+  --topbar-bg: var(--surface-panel);
+  --watchlist-width: 248px;
+  --telemetry-width: 296px;
+
+  --btn-bg: var(--surface-elevated);
+  --btn-bg-hover: var(--surface-hover);
+  --btn-active-bg: var(--intent-accent-soft);
+  --btn-active-text: var(--intent-accent-hover);
+  --btn-active-border: var(--intent-accent-border);
+
+  --table-header-bg: var(--surface-elevated);
+  --table-row-hover: var(--surface-hover);
+}
