@@ -7,10 +7,12 @@ import asyncio
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, Request
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, Request, Body
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+
+import trade_reporter
 
 # Try importing native MetaTrader5 Python package for direct zero-latency live feeds
 try:
@@ -41,6 +43,9 @@ async def disable_static_cache(request: Request, call_next):
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
+REPORTS_DIR = os.path.join(BASE_DIR, "reports")
+ALERTS_CONFIG_PATH = os.path.join(BASE_DIR, "alerts_config.json")
+os.makedirs(REPORTS_DIR, exist_ok=True)
 
 # Database locations (supports env overrides for Linux/Oracle Cloud deployment)
 COMMON_DB_PATH = os.environ.get(
@@ -91,7 +96,24 @@ def init_db(db_path: str):
             volume REAL NOT NULL,
             pnl REAL NOT NULL,
             status TEXT NOT NULL,
-            timestamp INTEGER NOT NULL
+            timestamp INTEGER NOT NULL,
+            entry_time INTEGER DEFAULT 0,
+            exit_price REAL DEFAULT 0.0,
+            exit_time INTEGER DEFAULT 0,
+            close_reason TEXT DEFAULT '',
+            tp1_hit INTEGER DEFAULT 0,
+            tp2_hit INTEGER DEFAULT 0,
+            sl_hit INTEGER DEFAULT 0,
+            setup_json TEXT DEFAULT ''
+        );
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS sent_alerts (
+            alert_key TEXT PRIMARY KEY,
+            ticket INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            sent_at INTEGER NOT NULL,
+            channel TEXT DEFAULT ''
         );
     """)
     cursor.execute("""
@@ -132,7 +154,7 @@ def init_db(db_path: str):
         );
     """)
 
-    # Migration check: Ensure timeframe column exists in candles
+    # Migration check: Ensure timeframe column exists in candles & telemetry cols in trades
     cursor.execute("PRAGMA table_info(candles);")
     cols = [c[1] for c in cursor.fetchall()]
     if "timeframe" not in cols:
@@ -140,6 +162,24 @@ def init_db(db_path: str):
             cursor.execute("ALTER TABLE candles ADD COLUMN timeframe TEXT NOT NULL DEFAULT '1M';")
         except Exception:
             pass
+
+    cursor.execute("PRAGMA table_info(trades);")
+    tcols = {c[1] for c in cursor.fetchall()}
+    for col_name, col_def in (
+        ("entry_time", "INTEGER DEFAULT 0"),
+        ("exit_price", "REAL DEFAULT 0.0"),
+        ("exit_time", "INTEGER DEFAULT 0"),
+        ("close_reason", "TEXT DEFAULT ''"),
+        ("tp1_hit", "INTEGER DEFAULT 0"),
+        ("tp2_hit", "INTEGER DEFAULT 0"),
+        ("sl_hit", "INTEGER DEFAULT 0"),
+        ("setup_json", "TEXT DEFAULT ''"),
+    ):
+        if col_name not in tcols:
+            try:
+                cursor.execute(f"ALTER TABLE trades ADD COLUMN {col_name} {col_def};")
+            except Exception:
+                pass
 
     try:
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_candles_lookup ON candles(symbol, timeframe, time);")
@@ -360,32 +400,14 @@ def fetch_latest_status():
             }
 
     # 2. SQLite fallback (used on Oracle Linux or when Windows MT5 IPC is unavailable)
+    trades_list = fetch_trades()
+    stats = compute_trade_stats(trades_list)
     db_p = get_db_path()
     try:
         conn = sqlite3.connect(f"file:{db_p}?mode=ro", uri=True, timeout=2.0)
         cursor = conn.cursor()
         cursor.execute("SELECT timestamp, balance, equity, margin, free_margin FROM equity ORDER BY timestamp DESC LIMIT 1")
         row = cursor.fetchone()
-
-        open_trades = 0
-        closed_trades = 0
-        wins = 0
-        net_pnl = 0.0
-        try:
-            cursor.execute("SELECT status, pnl FROM trades")
-            for st, pnl_val in cursor.fetchall():
-                if st == "OPEN":
-                    open_trades += 1
-                elif st == "CLOSED":
-                    closed_trades += 1
-                    p = float(pnl_val or 0.0)
-                    net_pnl += p
-                    if p > 0:
-                        wins += 1
-        except Exception:
-            pass
-        win_rate = round((wins / closed_trades) * 100.0, 1) if closed_trades > 0 else 0.0
-
         conn.close()
         if row:
             ts, bal, eq, margin, free_m = row
@@ -398,10 +420,11 @@ def fetch_latest_status():
                 "margin": margin,
                 "freeMargin": free_m,
                 "pnl": round(eq - bal, 2),
-                "openTrades": open_trades,
-                "closedTrades": closed_trades,
-                "winRate": win_rate,
-                "netPnL": round(net_pnl, 2),
+                "openTrades": stats["openTrades"],
+                "closedTrades": stats["closedTrades"],
+                "winRate": stats["winRate"],
+                "netPnL": stats["netPnL"],
+                "targetStats": stats,
                 "sessions": compute_session_status()
             }
     except Exception:
@@ -416,10 +439,11 @@ def fetch_latest_status():
         "margin": 0.0,
         "freeMargin": 100.00,
         "pnl": 0.0,
-        "openTrades": 0,
-        "closedTrades": 0,
-        "winRate": 0.0,
-        "netPnL": 0.0,
+        "openTrades": stats["openTrades"],
+        "closedTrades": stats["closedTrades"],
+        "winRate": stats["winRate"],
+        "netPnL": stats["netPnL"],
+        "targetStats": stats,
         "sessions": compute_session_status()
     }
 
@@ -471,9 +495,15 @@ def fetch_candles(symbol: str = "EURUSD", tf: str = "1M", limit: int = 120):
 def fetch_zones(symbol: str = "EURUSD", max_closest: int = 2):
     db_p = get_db_path()
     raw_zones = []
+    sym_state = ""
     try:
         conn = sqlite3.connect(f"file:{db_p}?mode=ro", uri=True, timeout=2.0)
         cursor = conn.cursor()
+        cursor.execute("SELECT state FROM symbols_status WHERE symbol = ? LIMIT 1", (symbol,))
+        st_row = cursor.fetchone()
+        if st_row and st_row[0]:
+            sym_state = str(st_row[0]).upper()
+
         cursor.execute(
             "SELECT zone_type, direction, top_price, bottom_price, start_time, end_time FROM zones WHERE symbol = ? ORDER BY id DESC",
             (symbol,)
@@ -506,33 +536,53 @@ def fetch_zones(symbol: str = "EURUSD", max_closest: int = 2):
         pass
 
     if raw_zones:
-        # Separate Asian Range from POIs
         asian_range = None
         pois = []
+        seen_bounds = []
+        tol = 0.05 if ("XAU" in symbol or "JPY" in symbol) else 0.00005
+
         for z in raw_zones:
-            if z["type"] == "ASIAN_RANGE" and not asian_range:
-                asian_range = z
-            elif z["type"] != "ASIAN_RANGE":
+            if z["type"] == "ASIAN_RANGE":
+                if not asian_range:
+                    asian_range = z
+                continue
+
+            # Show only current POIs: hide unused POIs when pair is Done For Day or Waiting Asian
+            if sym_state in ("STATE_DONE_FOR_DAY", "DONE_FOR_DAY", "STATE_WAIT_ASIAN", "WAIT_ASIAN"):
+                continue
+
+            # Deduplicate identical or overlapping/nested price zones
+            dup = False
+            for st_top, st_bot in seen_bounds:
+                overlap_h = min(st_top, z["top"]) - max(st_bot, z["bottom"])
+                min_h = max(tol, min(abs(st_top - st_bot), abs(z["top"] - z["bottom"])))
+                if (abs(st_top - z["top"]) <= tol and abs(st_bot - z["bottom"]) <= tol) or (overlap_h > 0 and (overlap_h / min_h) >= 0.75):
+                    dup = True
+                    break
+            if not dup:
+                seen_bounds.append((z["top"], z["bottom"]))
                 pois.append(z)
 
-        # Filter & Sort POIs strictly by proximity to the Asian range boundary
+        # Keep only the active tapped POI if symbol is already in MSS/Entry/Managing state
+        active_cap = 1 if sym_state in ("STATE_WAIT_MSS", "STATE_WAIT_ENTRY_FILL", "STATE_MANAGING_TRADE") else max_closest
+
         if asian_range and pois:
             ah = asian_range["top"]
             al = asian_range["bottom"]
             for p in pois:
-                if p["direction"] >= 0: # Bullish discount sweep below Asian Low
+                if p["direction"] >= 0:
                     p["dist"] = al - p["top"]
-                else: # Bearish premium sweep above Asian High
+                else:
                     p["dist"] = p["bottom"] - ah
 
-            # Keep only zones lying outside the Asian range (dist >= 0)
             valid_pois = [p for p in pois if p.get("dist", 0) >= -0.0001]
             valid_pois.sort(key=lambda x: x.get("dist", 999999))
-
-            closest_pois = valid_pois[:max_closest] if valid_pois else pois[:max_closest]
+            closest_pois = valid_pois[:active_cap] if valid_pois else pois[:active_cap]
             return [asian_range] + closest_pois
 
-        return raw_zones[:max_closest + 1]
+        if asian_range:
+            return [asian_range]
+        return pois[:active_cap]
 
     # If DB doesn't have zones yet for this symbol, anchor directly around live MT5 tick
     if not raw_zones and ensure_mt5_init():
@@ -566,41 +616,174 @@ def fetch_zones(symbol: str = "EURUSD", max_closest: int = 2):
 
     return []
 
-def fetch_trades():
-    # 1. Pull directly from MT5 open positions
-    if ensure_mt5_init():
-        positions = mt5.positions_get()
-        if positions:
-            trades = []
-            for p in positions:
-                trades.append({
-                    "ticket": p.ticket,
-                    "symbol": p.symbol,
-                    "direction": "BUY" if p.type == 0 else "SELL",
-                    "entry": p.price_open,
-                    "sl": p.sl,
-                    "tp1": p.tp,
-                    "tp2": 0.0,
-                    "volume": p.volume,
-                    "pnl": p.profit,
-                    "status": "OPEN",
-                    "time": p.time
-                })
-            return trades
+def compute_trade_stats(trades: List[Dict[str, Any]]) -> Dict[str, Any]:
+    total = len(trades)
+    open_t = 0
+    closed_t = 0
+    wins = 0
+    losses = 0
+    tp1_hits = 0
+    tp2_hits = 0
+    sl_hits = 0
+    be_hits = 0
+    net_pnl = 0.0
 
-    # 2. SQLite fallback
+    for t in trades:
+        st = t.get("status", "")
+        pnl = float(t.get("pnl") or 0.0)
+        if st == "OPEN":
+            open_t += 1
+        elif st == "CLOSED":
+            closed_t += 1
+            net_pnl += pnl
+            if pnl > 0:
+                wins += 1
+            elif pnl < 0:
+                losses += 1
+        if t.get("tp1Hit"):
+            tp1_hits += 1
+        if t.get("tp2Hit"):
+            tp2_hits += 1
+        if t.get("slHit"):
+            sl_hits += 1
+        if t.get("targetStatus") == "Breakeven":
+            be_hits += 1
+
+    win_rate = round((wins / closed_t) * 100.0, 1) if closed_t > 0 else 0.0
+    return {
+        "totalTrades": total,
+        "openTrades": open_t,
+        "closedTrades": closed_t,
+        "wins": wins,
+        "losses": losses,
+        "tp1Hits": tp1_hits,
+        "tp2Hits": tp2_hits,
+        "slHits": sl_hits,
+        "beHits": be_hits,
+        "winRate": win_rate,
+        "netPnL": round(net_pnl, 2),
+    }
+
+
+def _enrich_trade_row(raw: Dict[str, Any], log_map: Dict[int, Dict[str, Any]]) -> Dict[str, Any]:
+    ticket = int(raw["ticket"])
+    sym = raw["symbol"]
+    side = raw["direction"]
+    entry = float(raw.get("entry") or 0.0)
+    sl = float(raw.get("sl") or 0.0)
+    tp1 = float(raw.get("tp1") or 0.0)
+    tp2 = float(raw.get("tp2") or 0.0)
+    pnl = float(raw.get("pnl") or 0.0)
+    status = raw.get("status", "OPEN")
+    log_ctx = log_map.get(ticket, {})
+
+    setup: Dict[str, Any] = {}
+    if raw.get("setupJson"):
+        try:
+            setup = json.loads(raw["setupJson"])
+        except Exception:
+            setup = {}
+
+    # Fill missing setup fields from execution_log.csv
+    for k in (
+        "asianHigh", "asianLow", "bias", "poiType", "poiTf", "tapTime", "tapPrice",
+        "sweepExtreme", "mssTime", "mssTf", "dispBody", "fib618", "fib786", "fib700",
+        "patternType", "patternTf", "intendedRisk", "actualRisk"
+    ):
+        if not setup.get(k) and log_ctx.get(k):
+            setup[k] = log_ctx[k]
+
+    # Reconstruct TP1 / TP2 when older SQLite rows wiped them to 0.0 (TP1 = 1:1, TP2 = 2:1)
+    if entry > 0 and sl > 0 and abs(entry - sl) > 0:
+        risk_dist = abs(entry - sl)
+        if tp1 <= 0:
+            tp1 = round(entry + risk_dist * 1.0 if side == "BUY" else entry - risk_dist * 1.0, 5)
+        if tp2 <= 0:
+            tp2 = round(entry + risk_dist * 2.0 if side == "BUY" else entry - risk_dist * 2.0, 5)
+
+    entry_time = int(raw.get("entryTime") or 0) or int(log_ctx.get("entryTime") or 0) or int(raw.get("time") or 0)
+    exit_time = int(raw.get("exitTime") or 0) or int(log_ctx.get("exitTime") or 0) or (int(raw.get("time") or 0) if status == "CLOSED" else 0)
+    exit_price = float(raw.get("exitPrice") or 0.0) or float(log_ctx.get("exitPrice") or 0.0)
+    tp1_hit = bool(raw.get("tp1Hit")) or bool(log_ctx.get("tp1Hit"))
+    tp2_hit = bool(raw.get("tp2Hit")) or bool(log_ctx.get("tp2Hit"))
+    sl_hit = bool(raw.get("slHit")) or bool(log_ctx.get("slHit")) or (status == "CLOSED" and pnl < 0 and not tp1_hit)
+
+    if status == "CLOSED" and exit_price <= 0:
+        if tp2_hit and tp2 > 0:
+            exit_price = tp2
+        elif tp1_hit and tp1 > 0:
+            exit_price = tp1
+        elif sl_hit and sl > 0:
+            exit_price = sl
+
+    close_reason = (raw.get("closeReason") or log_ctx.get("closeReason") or "").upper()
+    if status == "OPEN":
+        target_status = "TP1 + BE Active" if tp1_hit else "Open"
+    elif tp2_hit or close_reason == "TP2":
+        target_status = "TP2 Hit"
+    elif tp1_hit or close_reason == "TP1":
+        target_status = "TP1 Hit"
+    elif sl_hit or close_reason == "SL":
+        target_status = "SL Hit"
+    elif abs(pnl) < 0.05 or close_reason == "BE":
+        target_status = "Breakeven"
+    else:
+        target_status = "Closed"
+
+    enriched = {
+        "ticket": ticket,
+        "symbol": sym,
+        "direction": side,
+        "entry": entry,
+        "sl": sl,
+        "tp1": tp1,
+        "tp2": tp2,
+        "volume": float(raw.get("volume") or 0.0),
+        "pnl": round(pnl, 2),
+        "status": status,
+        "time": int(raw.get("time") or 0),
+        "entryTime": entry_time,
+        "exitTime": exit_time,
+        "exitPrice": exit_price,
+        "tp1Hit": tp1_hit,
+        "tp2Hit": tp2_hit,
+        "slHit": sl_hit,
+        "targetStatus": target_status,
+        "setup": setup,
+    }
+    enriched["confluences"] = trade_reporter.build_confluences_list(enriched)
+    return enriched
+
+
+def fetch_trades():
+    log_map = trade_reporter.parse_execution_log(EXEC_LOG_PATH)
+    raw_list: List[Dict[str, Any]] = []
+
+    # 1. SQLite trades table (has OPEN + historical CLOSED trades)
     db_p = get_db_path()
+    seen_tickets = set()
     try:
         conn = sqlite3.connect(f"file:{db_p}?mode=ro", uri=True, timeout=2.0)
         cursor = conn.cursor()
-        cursor.execute(
-            "SELECT ticket, symbol, direction, entry, sl, tp1, tp2, volume, pnl, status, timestamp FROM trades ORDER BY id DESC LIMIT 50"
-        )
-        rows = cursor.fetchall()
-        conn.close()
-        return [
-            {
-                "ticket": r[0],
+        cursor.execute("PRAGMA table_info(trades);")
+        col_names = [c[1] for c in cursor.fetchall()]
+        has_ext = "entry_time" in col_names
+        if has_ext:
+            cursor.execute(
+                "SELECT ticket, symbol, direction, entry, sl, tp1, tp2, volume, pnl, status, timestamp, "
+                "entry_time, exit_price, exit_time, close_reason, tp1_hit, tp2_hit, sl_hit, setup_json "
+                "FROM trades ORDER BY id DESC LIMIT 100"
+            )
+        else:
+            cursor.execute(
+                "SELECT ticket, symbol, direction, entry, sl, tp1, tp2, volume, pnl, status, timestamp "
+                "FROM trades ORDER BY id DESC LIMIT 100"
+            )
+        for r in cursor.fetchall():
+            t_id = int(r[0])
+            seen_tickets.add(t_id)
+            item = {
+                "ticket": t_id,
                 "symbol": r[1],
                 "direction": "BUY" if r[2] == 0 else "SELL",
                 "entry": r[3],
@@ -610,12 +793,131 @@ def fetch_trades():
                 "volume": r[7],
                 "pnl": r[8],
                 "status": r[9],
-                "time": r[10]
+                "time": r[10],
             }
-            for r in rows
-        ]
+            if has_ext:
+                item.update({
+                    "entryTime": r[11],
+                    "exitPrice": r[12],
+                    "exitTime": r[13],
+                    "closeReason": r[14],
+                    "tp1Hit": r[15],
+                    "tp2Hit": r[16],
+                    "slHit": r[17],
+                    "setupJson": r[18],
+                })
+            raw_list.append(item)
+        conn.close()
     except Exception:
-        return []
+        pass
+
+    # 2. Overlay live MT5 open positions if Python MT5 IPC is connected
+    if ensure_mt5_init():
+        positions = mt5.positions_get()
+        if positions:
+            by_ticket = {item["ticket"]: item for item in raw_list}
+            for p in positions:
+                if p.ticket in by_ticket:
+                    by_ticket[p.ticket]["pnl"] = p.profit
+                    by_ticket[p.ticket]["status"] = "OPEN"
+                    if p.sl:
+                        by_ticket[p.ticket]["sl"] = p.sl
+                else:
+                    raw_list.insert(0, {
+                        "ticket": p.ticket,
+                        "symbol": p.symbol,
+                        "direction": "BUY" if p.type == 0 else "SELL",
+                        "entry": p.price_open,
+                        "sl": p.sl,
+                        "tp1": p.tp,
+                        "tp2": 0.0,
+                        "volume": p.volume,
+                        "pnl": p.profit,
+                        "status": "OPEN",
+                        "time": p.time,
+                        "entryTime": p.time,
+                    })
+
+    return [_enrich_trade_row(r, log_map) for r in raw_list]
+
+
+def ensure_report_image(trade: Dict[str, Any]) -> str:
+    ticket = trade["ticket"]
+    status_slug = "open" if trade["status"] == "OPEN" else "closed"
+    img_path = os.path.join(REPORTS_DIR, f"trade_{ticket}_{status_slug}.png")
+    # Always re-render OPEN trades if older than 15s, or render once for CLOSED
+    should_render = not os.path.exists(img_path)
+    if trade["status"] == "OPEN" and os.path.exists(img_path):
+        should_render = (time.time() - os.path.getmtime(img_path)) > 15
+    if should_render:
+        trade_reporter.render_trade_screenshot(trade, get_db_path(), img_path)
+    return img_path
+
+
+def _mark_alert_sent(alert_key: str, ticket: int, event_type: str, channel: str):
+    db_p = get_db_path()
+    try:
+        conn = sqlite3.connect(db_p, timeout=5.0)
+        conn.execute(
+            "INSERT OR IGNORE INTO sent_alerts (alert_key, ticket, event_type, sent_at, channel) VALUES (?, ?, ?, ?, ?)",
+            (alert_key, ticket, event_type, int(time.time()), channel),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
+
+def _is_alert_sent(alert_key: str) -> bool:
+    db_p = get_db_path()
+    try:
+        conn = sqlite3.connect(f"file:{db_p}?mode=ro", uri=True, timeout=2.0)
+        row = conn.execute("SELECT 1 FROM sent_alerts WHERE alert_key = ? LIMIT 1", (alert_key,)).fetchone()
+        conn.close()
+        return row is not None
+    except Exception:
+        return False
+
+
+async def trade_report_watcher():
+    """Poll SQLite trades and push automatic PNG + confluence reports on Open / TP1 / Close."""
+    while True:
+        try:
+            cfg = trade_reporter.load_alerts_config(ALERTS_CONFIG_PATH)
+            trades = fetch_trades()
+            for t in trades:
+                ticket = t["ticket"]
+                events = []
+                if t["status"] == "OPEN":
+                    if cfg.get("notifyOnOpen", True):
+                        events.append(f"{ticket}:OPEN")
+                    if t.get("tp1Hit") and cfg.get("notifyOnTP1", True):
+                        events.append(f"{ticket}:TP1")
+                elif t["status"] == "CLOSED":
+                    if cfg.get("notifyOnClose", True):
+                        events.append(f"{ticket}:CLOSED")
+
+                for ev_key in events:
+                    if _is_alert_sent(ev_key):
+                        continue
+                    img_path = ensure_report_image(t)
+                    if cfg.get("enabled") and ((cfg.get("telegramBotToken") and cfg.get("telegramChatId")) or cfg.get("discordWebhookUrl")):
+                        res = trade_reporter.dispatch_trade_report(t, img_path, cfg)
+                        if res.get("sent"):
+                            _mark_alert_sent(ev_key, ticket, ev_key.split(":")[1], json.dumps(res.get("channels", {})))
+                    else:
+                        # Mark historical closed events so enabling Telegram later does not spam old trades
+                        if t["status"] == "CLOSED" and (time.time() - (t.get("exitTime") or t.get("time") or 0)) > 600:
+                            _mark_alert_sent(ev_key, ticket, ev_key.split(":")[1], "archived")
+        except Exception:
+            pass
+        await asyncio.sleep(5)
+
+
+@app.on_event("startup")
+async def on_startup():
+    asyncio.create_task(trade_report_watcher())
+
 
 # REST Endpoints
 @app.get("/api/status")
@@ -641,6 +943,91 @@ def api_zones(symbol: str = Query("EURUSD")):
 @app.get("/api/trades")
 def api_trades():
     return fetch_trades()
+
+@app.get("/api/trades/summary")
+def api_trades_summary():
+    return compute_trade_stats(fetch_trades())
+
+@app.get("/api/reports")
+def api_reports():
+    trades = fetch_trades()
+    out = []
+    for t in trades:
+        img_path = ensure_report_image(t)
+        out.append({
+            "ticket": t["ticket"],
+            "symbol": t["symbol"],
+            "direction": t["direction"],
+            "status": t["status"],
+            "targetStatus": t["targetStatus"],
+            "pnl": t["pnl"],
+            "entry": t["entry"],
+            "exitPrice": t["exitPrice"],
+            "entryTime": t["entryTime"],
+            "exitTime": t["exitTime"],
+            "imageUrl": f"/api/reports/{t['ticket']}/image?v={int(os.path.getmtime(img_path))}",
+            "textReport": trade_reporter.format_text_report(t),
+            "confluences": t["confluences"],
+        })
+    return out
+
+@app.get("/api/reports/{ticket}/image")
+def api_report_image(ticket: int):
+    trades = fetch_trades()
+    match = next((t for t in trades if t["ticket"] == ticket), None)
+    if not match:
+        return JSONResponse({"error": "Trade not found"}, status_code=404)
+    img_path = ensure_report_image(match)
+    return FileResponse(img_path, media_type="image/png", filename=f"LiquiditySweep_{match['symbol']}_{ticket}.png")
+
+@app.post("/api/reports/{ticket}/send")
+def api_send_report(ticket: int):
+    trades = fetch_trades()
+    match = next((t for t in trades if t["ticket"] == ticket), None)
+    if not match:
+        return JSONResponse({"ok": False, "error": "Trade not found"}, status_code=404)
+    img_path = ensure_report_image(match)
+    cfg = trade_reporter.load_alerts_config(ALERTS_CONFIG_PATH)
+    res = trade_reporter.dispatch_trade_report(match, img_path, cfg)
+    return JSONResponse(res, status_code=200 if res.get("sent") else 400)
+
+@app.get("/api/alerts/config")
+def api_get_alerts_config():
+    cfg = trade_reporter.load_alerts_config(ALERTS_CONFIG_PATH)
+    return trade_reporter.mask_alerts_config(cfg)
+
+@app.post("/api/alerts/config")
+def api_set_alerts_config(payload: Dict[str, Any] = Body(...)):
+    saved = trade_reporter.save_alerts_config(ALERTS_CONFIG_PATH, payload)
+    return {"ok": True, "config": trade_reporter.mask_alerts_config(saved)}
+
+@app.post("/api/alerts/test")
+def api_test_alert():
+    cfg = trade_reporter.load_alerts_config(ALERTS_CONFIG_PATH)
+    trades = fetch_trades()
+    if trades:
+        sample = trades[0]
+    else:
+        sample = {
+            "ticket": 999999,
+            "symbol": "EURUSD",
+            "direction": "SELL",
+            "entry": 1.07150,
+            "sl": 1.07250,
+            "tp1": 1.07050,
+            "tp2": 1.06950,
+            "volume": 0.01,
+            "pnl": 0.0,
+            "status": "OPEN",
+            "time": int(time.time()),
+            "entryTime": int(time.time()),
+            "targetStatus": "Test Snapshot",
+            "setup": {"bias": "BEARISH", "poiType": "ORDER_BLOCK", "poiTf": "1H", "mssTf": "1M", "patternType": "ORDER_BLOCK", "patternTf": "1M"},
+        }
+    img_path = os.path.join(REPORTS_DIR, f"trade_{sample['ticket']}_test.png")
+    trade_reporter.render_trade_screenshot(sample, get_db_path(), img_path)
+    res = trade_reporter.dispatch_trade_report(sample, img_path, cfg)
+    return JSONResponse(res, status_code=200 if res.get("sent") else 400)
 
 @app.get("/api/sessions")
 def api_sessions():

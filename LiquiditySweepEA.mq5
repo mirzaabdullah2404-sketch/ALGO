@@ -212,16 +212,30 @@ void OnTimer()
                DrawChartAsianRange(0, sym, ad.startTimeServer, ad.endTimeServer, ad.high, ad.low);
                chartUpdated = true;
             }
-            for(int z = 0; z < zCount && z < 5; z++)
+            ENUM_SYMBOL_STATE curSt = g_stateMachines[i].GetState();
+            M4ZoneRecord tz;
+            if((curSt == STATE_WAIT_MSS || curSt == STATE_WAIT_ENTRY_FILL || curSt == STATE_MANAGING_TRADE) &&
+               g_stateMachines[i].GetTappedZone(tz))
             {
-               M4ZoneRecord zr;
-               if(g_stateMachines[i].GetQualZone(z, zr))
+               int boxSpan = (tz.timeframe == "2H" ? 14400 : 7200);
+               string kind = PoiKindCode(tz.type);
+               string lbl  = StringFormat("%s %s", kind, tz.timeframe);
+               DrawChartPOIZone(0, sym, IntegerToString(tz.id), tz.isBullish, tz.barTime, tz.barTime + boxSpan, tz.topPrice, tz.bottomPrice, lbl);
+               chartUpdated = true;
+            }
+            else if(curSt == STATE_WAIT_ZONE_TAP)
+            {
+               for(int z = 0; z < zCount && z < 2; z++)
                {
-                  int boxSpan = (zr.timeframe == "2H" ? 14400 : 7200);
-                  string kind = PoiKindCode(zr.type);
-                  string lbl  = StringFormat("%s %s", kind, zr.timeframe);
-                  DrawChartPOIZone(0, sym, IntegerToString(zr.id), zr.isBullish, zr.barTime, zr.barTime + boxSpan, zr.topPrice, zr.bottomPrice, lbl);
-                  chartUpdated = true;
+                  M4ZoneRecord zr;
+                  if(g_stateMachines[i].GetQualZone(z, zr))
+                  {
+                     int boxSpan = (zr.timeframe == "2H" ? 14400 : 7200);
+                     string kind = PoiKindCode(zr.type);
+                     string lbl  = StringFormat("%s %s", kind, zr.timeframe);
+                     DrawChartPOIZone(0, sym, IntegerToString(zr.id), zr.isBullish, zr.barTime, zr.barTime + boxSpan, zr.topPrice, zr.bottomPrice, lbl);
+                     chartUpdated = true;
+                  }
                }
             }
          }
@@ -254,22 +268,54 @@ void OnTimer()
             LogZoneEvent(sym, "ASIAN_RANGE", 0, ad.high, ad.low, ad.startTimeServer, ad.endTimeServer);
          }
 
-         int zCount = g_stateMachines[i].GetZonesCount();
-         for(int z = 0; z < zCount && z < 10; z++)
+         ENUM_SYMBOL_STATE st = g_stateMachines[i].GetState();
+         M4ZoneRecord tappedZr;
+         if((st == STATE_WAIT_MSS || st == STATE_WAIT_ENTRY_FILL || st == STATE_MANAGING_TRADE) &&
+            g_stateMachines[i].GetTappedZone(tappedZr))
          {
-            M4ZoneRecord zr;
-            if(g_stateMachines[i].GetQualZone(z, zr))
+            int boxSpan = (tappedZr.timeframe == "2H" ? 14400 : 7200);
+            string zTag = StringFormat("HTF_POI_%s_%s", PoiKindCode(tappedZr.type), (tappedZr.timeframe != "" ? tappedZr.timeframe : "1H"));
+            LogZoneEvent(sym, zTag, (tappedZr.isBullish ? 1 : -1), tappedZr.topPrice, tappedZr.bottomPrice, tappedZr.barTime, tappedZr.barTime + boxSpan);
+         }
+         else if(st == STATE_WAIT_ZONE_TAP || st == STATE_BIAS_SET || st == STATE_RANGE_LOCKED)
+         {
+            int zCount = g_stateMachines[i].GetZonesCount();
+            double seenTop[];
+            double seenBot[];
+            int seenN = 0;
+            double dupTol = SymbolInfoDouble(sym, SYMBOL_POINT) * 5.0;
+            for(int z = 0; z < zCount && z < 5; z++)
             {
-               int boxSpan = (zr.timeframe == "2H" ? 14400 : 7200);
-               string zTag = StringFormat("HTF_POI_%s_%s", PoiKindCode(zr.type), (zr.timeframe != "" ? zr.timeframe : "1H"));
-               LogZoneEvent(sym, zTag, (zr.isBullish ? 1 : -1), zr.topPrice, zr.bottomPrice, zr.barTime, zr.barTime + boxSpan);
+               M4ZoneRecord zr;
+               if(g_stateMachines[i].GetQualZone(z, zr))
+               {
+                  bool dup = false;
+                  for(int s = 0; s < seenN; s++)
+                  {
+                     if(MathAbs(seenTop[s] - zr.topPrice) <= dupTol && MathAbs(seenBot[s] - zr.bottomPrice) <= dupTol)
+                     {
+                        dup = true;
+                        break;
+                     }
+                  }
+                  if(dup) continue;
+                  ArrayResize(seenTop, seenN + 1);
+                  ArrayResize(seenBot, seenN + 1);
+                  seenTop[seenN] = zr.topPrice;
+                  seenBot[seenN] = zr.bottomPrice;
+                  seenN++;
+
+                  int boxSpan = (zr.timeframe == "2H" ? 14400 : 7200);
+                  string zTag = StringFormat("HTF_POI_%s_%s", PoiKindCode(zr.type), (zr.timeframe != "" ? zr.timeframe : "1H"));
+                  LogZoneEvent(sym, zTag, (zr.isBullish ? 1 : -1), zr.topPrice, zr.bottomPrice, zr.barTime, zr.barTime + boxSpan);
+               }
             }
          }
 
-         // Sync all 5 timeframes for active symbols inside the single batch transaction
+         // Sync all 5 timeframes (120 bars each so recent trades & POIs remain visible on chart)
          for(int t = 0; t < 5; t++)
          {
-            SyncRecentCandlesTF(sym, tfs[t], tfNames[t], 80, false);
+            SyncRecentCandlesTF(sym, tfs[t], tfNames[t], 120, false);
          }
       }
       if(inTx) CommitDbTransaction();

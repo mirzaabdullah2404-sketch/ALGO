@@ -10,6 +10,8 @@
 *.sqlite-shm
 *.log
 *.zip
+alerts_config.json
+dashboard/reports/
 
 # Python & OS Artifacts
 __pycache__/

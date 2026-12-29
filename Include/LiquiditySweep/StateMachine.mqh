@@ -73,6 +73,13 @@ private:
    ulong                m_orderTicket;
    ulong                m_posTicket;
 
+   // Telemetry & Trade Report Metadata (read-only cache; zero impact on trade logic)
+   datetime             m_fillTime;
+   double               m_cachedTP1;
+   double               m_cachedTP2;
+   bool                 m_tp1HitFlag;
+   string               m_setupJson;
+
    // Day tracking
    datetime             m_lastCycleMidnight;
    int                  m_dailyTradesCount;
@@ -127,12 +134,24 @@ public:
       m_lotSize           = 0.0;
       m_orderTicket       = 0;
       m_posTicket         = 0;
+      m_fillTime          = 0;
+      m_cachedTP1         = 0.0;
+      m_cachedTP2         = 0.0;
+      m_tp1HitFlag        = false;
+      m_setupJson         = "";
       m_tradeMgr.DailyReset();
    }
 
    string             SymbolName() const         { return m_symbol; }
    ENUM_SYMBOL_STATE  GetState() const           { return m_state; }
    int                GetZonesCount() const      { return m_qualZonesCount; }
+   bool               IsTapped() const           { return m_isTapped; }
+   bool               GetTappedZone(M4ZoneRecord &out) const
+   {
+      if(!m_isTapped) return false;
+      out = m_tappedZone;
+      return true;
+   }
    int                GetDailyTradesCount() const{ return m_dailyTradesCount; }
    string             GetLastStatus() const      { return m_lastStatusMessage; }
    const AsianRangeData GetAsianData() const     { return m_asianData; }
@@ -884,14 +903,20 @@ private:
 
       if(res == 1) // Filled!
       {
-         m_posTicket = m_tradeMgr.GetPosTicket();
-         m_state = STATE_MANAGING_TRADE;
+         m_posTicket  = m_tradeMgr.GetPosTicket();
+         m_state      = STATE_MANAGING_TRADE;
          m_lastStatusMessage = StringFormat("Filled Position #%I64u", m_posTicket);
+
+         m_fillTime   = currentServerTime;
+         m_cachedTP1  = m_tradeMgr.GetTP1Price();
+         m_cachedTP2  = m_tradeMgr.GetTP2Price();
+         m_tp1HitFlag = false;
+         m_setupJson  = BuildSetupJson();
 
          int dirVal = (m_m3Bias == M3_BIAS_BULLISH ? 0 : 1);
          LogTradeEvent(m_posTicket, m_symbol, dirVal, m_entryPrice, m_slPrice,
-                       m_tradeMgr.GetTP1Price(), m_tradeMgr.GetTP2Price(),
-                       m_lotSize, 0.0, "OPEN");
+                       m_cachedTP1, m_cachedTP2, m_lotSize, 0.0, "OPEN",
+                       m_fillTime, 0.0, 0, "OPEN", 0, 0, 0, m_setupJson);
 
          if(m_execLogger != NULL)
          {
@@ -941,6 +966,8 @@ private:
          m_lastStatusMessage = actionDesc;
 
          double realizedPnl = 0.0;
+         double exitPrice   = 0.0;
+         datetime exitTime  = currentServerTime;
          if(m_posTicket > 0 && HistorySelectByPosition((long)m_posTicket))
          {
             int deals = HistoryDealsTotal();
@@ -952,13 +979,36 @@ private:
                   realizedPnl += HistoryDealGetDouble(dTicket, DEAL_PROFIT) +
                                  HistoryDealGetDouble(dTicket, DEAL_SWAP) +
                                  HistoryDealGetDouble(dTicket, DEAL_COMMISSION);
+                  long dEntry = HistoryDealGetInteger(dTicket, DEAL_ENTRY);
+                  if(dEntry == DEAL_ENTRY_OUT || dEntry == DEAL_ENTRY_INOUT)
+                  {
+                     double p = HistoryDealGetDouble(dTicket, DEAL_PRICE);
+                     datetime dt = (datetime)HistoryDealGetInteger(dTicket, DEAL_TIME);
+                     if(p > 0.0) exitPrice = p;
+                     if(dt > 0)  exitTime  = dt;
+                  }
                }
             }
          }
+         int tp1Hit = (m_tp1HitFlag || StringFind(actionDesc, "TP1") >= 0) ? 1 : 0;
+         int tp2Hit = (StringFind(actionDesc, "Hit TP2") >= 0) ? 1 : 0;
+         int slHit  = (StringFind(actionDesc, "stopped out") >= 0 || realizedPnl < 0.0) ? 1 : 0;
+         string closeReason = "CLOSED";
+         if(tp2Hit == 1)                closeReason = "TP2";
+         else if(tp1Hit == 1 && slHit == 0) closeReason = "TP1";
+         else if(slHit == 1)            closeReason = "SL";
+         else if(MathAbs(realizedPnl) < 0.05) closeReason = "BE";
+
+         if(exitPrice <= 0.0)
+         {
+            if(tp2Hit == 1 && m_cachedTP2 > 0.0) exitPrice = m_cachedTP2;
+            else if(tp1Hit == 1 && m_cachedTP1 > 0.0) exitPrice = m_cachedTP1;
+         }
+
          int dirVal = (m_m3Bias == M3_BIAS_BULLISH ? 0 : 1);
          LogTradeEvent(m_posTicket, m_symbol, dirVal, m_entryPrice, m_slPrice,
-                       m_tradeMgr.GetTP1Price(), m_tradeMgr.GetTP2Price(),
-                       m_lotSize, realizedPnl, "CLOSED");
+                       m_cachedTP1, m_cachedTP2, m_lotSize, realizedPnl, "CLOSED",
+                       m_fillTime, exitPrice, exitTime, closeReason, tp1Hit, tp2Hit, slHit, m_setupJson);
 
          if(m_execLogger != NULL)
          {
@@ -977,11 +1027,12 @@ private:
       else if(StringFind(actionDesc, "Hit TP1") >= 0)
       {
          m_lastStatusMessage = "TP1 Hit: 75% Closed & BE Active";
+         m_tp1HitFlag = true;
 
          int dirVal = (m_m3Bias == M3_BIAS_BULLISH ? 0 : 1);
          LogTradeEvent(m_posTicket, m_symbol, dirVal, m_entryPrice, m_entryPrice,
-                       m_tradeMgr.GetTP1Price(), m_tradeMgr.GetTP2Price(),
-                       m_lotSize, 0.0, "OPEN");
+                       m_cachedTP1, m_cachedTP2, m_lotSize, 0.0, "OPEN",
+                       m_fillTime, 0.0, 0, "TP1_HIT_BE", 1, 0, 0, m_setupJson);
 
          if(m_execLogger != NULL)
          {
@@ -998,6 +1049,26 @@ private:
             m_execLogger.LogStage(logRec);
          }
       }
+   }
+
+   //--- Helper to build JSON confluence snapshot for trade reports (telemetry only)
+   string BuildSetupJson()
+   {
+      int d = (m_cfg.digits > 0 ? m_cfg.digits : 5);
+      string poiType = CM4HTFPOIEngine::ZoneTypeToString(m_tappedZone.type);
+      return StringFormat(
+         "{\"bias\":\"%s\",\"asianHigh\":%.*f,\"asianLow\":%.*f,\"eq500\":%.*f,"
+         "\"poiType\":\"%s\",\"poiTf\":\"%s\",\"poiTop\":%.*f,\"poiBottom\":%.*f,"
+         "\"tapTime\":%I64d,\"tapPrice\":%.*f,\"sweepExtreme\":%.*f,"
+         "\"mssTf\":\"%s\",\"mssTime\":%I64d,\"mssPrice\":%.*f,\"dispBody\":%.*f,"
+         "\"fib618\":%.*f,\"fib700\":%.*f,\"fib786\":%.*f,"
+         "\"patternType\":\"%s\",\"patternTf\":\"%s\"}",
+         m_biasStr, d, m_asianData.high, d, m_asianData.low, d, m_eq500,
+         poiType, m_tappedZone.timeframe, d, m_tappedZone.topPrice, d, m_tappedZone.bottomPrice,
+         (long)m_tapTime, d, m_tapPrice, d, m_sweepExtreme,
+         m_mssTF, (long)m_mssTime, d, m_mssPrice, d, m_dispBody,
+         d, m_fib618, d, m_fib700, d, m_fib786,
+         m_chosenPattern.type, m_chosenPattern.tf);
    }
 
    //--- Helper to log a skipped trade event

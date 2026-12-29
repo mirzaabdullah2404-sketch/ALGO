@@ -1,8 +1,8 @@
 // ==========================================================================
-// TradingView-Style Shaded Zone & Structure Overlay (Lightweight Charts v4.1)
-// Two-pass PaneViews:
-//   - "bottom": shaded boxes, borders, midlines, R:R shading behind candles
-//   - "top":    crisp structure break markers & non-overlapping tags
+// TradingView-Style Shaded Zone, POI & Trade Entry/Exit Overlay
+// Two-pass PaneViews for Lightweight Charts v4.1:
+//   - "bottom": current POIs, Asian range, R:R zones, Entry->Exit connectors
+//   - "top":    non-overlapping tags, trade entry/exit nodes & badges
 // ==========================================================================
 
 function createOverlayHelpers(source, scope) {
@@ -27,7 +27,14 @@ function createOverlayHelpers(source, scope) {
     return coord === null ? null : Math.round(coord * vRatio);
   };
 
-  const drawTag = (text, x, y, bgColor, textColor, alignRight = false, borderColor = null) => {
+  const rectsOverlap = (a, b, pad = 2) => !(
+    a.rx + a.boxW + pad <= b.rx ||
+    b.rx + b.boxW + pad <= a.rx ||
+    a.ry + a.boxH + pad <= b.ry ||
+    b.ry + b.boxH + pad <= a.ry
+  );
+
+  const drawTag = (text, x, y, bgColor, textColor, alignRight = false, borderColor = null, occupied = null) => {
     ctx.save();
     const fontSize = Math.max(10, Math.round(10 * vRatio));
     ctx.font = `500 ${fontSize}px "IBM Plex Mono", monospace`;
@@ -39,7 +46,19 @@ function createOverlayHelpers(source, scope) {
     const rx = alignRight
       ? Math.max(4 * hRatio, x - boxW)
       : Math.max(4 * hRatio, Math.min(width - boxW - 4 * hRatio, x));
-    const ry = Math.max(3 * vRatio, Math.min(height - boxH - 3 * vRatio, y));
+    let ry = Math.max(3 * vRatio, Math.min(height - boxH - 3 * vRatio, y));
+
+    if (Array.isArray(occupied)) {
+      let attempts = 0;
+      while (attempts < 6) {
+        const candidate = { rx, ry, boxW, boxH };
+        const hit = occupied.some((o) => rectsOverlap(candidate, o, Math.round(2 * vRatio)));
+        if (!hit) break;
+        const step = boxH + Math.round(3 * vRatio);
+        ry = (ry + step <= height - boxH - 3 * vRatio) ? ry + step : Math.max(3 * vRatio, ry - step);
+        attempts++;
+      }
+    }
 
     ctx.fillStyle = bgColor;
     ctx.beginPath();
@@ -61,10 +80,56 @@ function createOverlayHelpers(source, scope) {
     ctx.textBaseline = "middle";
     ctx.fillText(text, rx + padX, ry + boxH / 2 + 0.5);
     ctx.restore();
-    return { rx, ry, boxW, boxH };
+
+    const placed = { rx, ry, boxW, boxH };
+    if (Array.isArray(occupied)) occupied.push(placed);
+    return placed;
   };
 
   return { ctx, hRatio, vRatio, width, height, toX, toY, drawTag };
+}
+
+function computeZoneBounds(z, width, hRatio, vRatio, toX, toY) {
+  const isAsian = z.type === "ASIAN_RANGE";
+  const isFib = z.type === "FIB_OTE";
+  const yTop = toY(z.top);
+  const yBot = toY(z.bottom);
+  if (yTop === null || yBot === null) return null;
+
+  const rectTop = Math.min(yTop, yBot);
+  const rectH = Math.max(2 * vRatio, Math.abs(yBot - yTop));
+
+  const xOrig = toX(z.startTime);
+  const compactBandW = Math.round(115 * hRatio);
+
+  let x1, x2;
+  if (isAsian) {
+    x1 = xOrig !== null ? Math.max(0, xOrig) : 0;
+    const xEnd = z.endTime ? toX(z.endTime) : null;
+    x2 = (xEnd !== null && xEnd > x1 + 6 * hRatio) ? Math.min(width, xEnd) : width;
+  } else if (xOrig !== null) {
+    // Origin candle is visible on this timeframe: draw sleek compact origin box
+    x1 = Math.max(0, Math.min(width - 14 * hRatio, xOrig));
+    const endCoord = z.endTime ? toX(z.endTime) : null;
+    x2 = (endCoord !== null && endCoord > x1 + 6 * hRatio)
+      ? Math.min(width, endCoord, x1 + compactBandW)
+      : Math.min(width, x1 + compactBandW);
+  } else {
+    // HTF origin predates visible LTF window: render clean right-side active band
+    x2 = width - Math.round(6 * hRatio);
+    x1 = Math.max(0, x2 - Math.round(136 * hRatio));
+  }
+
+  return {
+    isAsian,
+    isFib,
+    isRightBand: !isAsian && xOrig === null,
+    rectTop,
+    rectH,
+    x1,
+    x2,
+    rectW: Math.max(16 * hRatio, x2 - x1),
+  };
 }
 
 class ZoneBottomRenderer {
@@ -83,7 +148,7 @@ class ZoneBottomRenderer {
 
       ctx.save();
 
-      // 1. Zones (Asian Range + Compact POI Origin Boxes)
+      // 1. Zones (Asian Range + Current Active POIs only)
       for (const z of zones) {
         const isAsian = z.type === "ASIAN_RANGE";
         const isFib = z.type === "FIB_OTE";
@@ -94,144 +159,169 @@ class ZoneBottomRenderer {
         if (isBull && !vis.bullPoi) continue;
         if (isBear && !vis.bearPoi) continue;
 
-        const yTop = toY(z.top);
-        const yBot = toY(z.bottom);
-        if (yTop === null || yBot === null) continue;
+        const b = computeZoneBounds(z, width, hRatio, vRatio, toX, toY);
+        if (!b) continue;
 
-        const rectTop = Math.min(yTop, yBot);
-        const rectH = Math.max(2 * vRatio, Math.abs(yBot - yTop));
-
-        let x1 = toX(z.startTime);
-        if (x1 === null) x1 = 0;
-        x1 = Math.max(0, Math.min(width - 14 * hRatio, x1));
-
-        const maxCompactPoiW = Math.round(105 * hRatio);
-        let x2 = isAsian ? width : Math.min(width, x1 + maxCompactPoiW);
-        if (z.endTime && z.endTime > 0) {
-          const endCoord = toX(z.endTime);
-          if (endCoord !== null && endCoord > x1 + 6 * hRatio) {
-            x2 = isAsian ? Math.min(width, endCoord) : Math.min(width, endCoord, x1 + maxCompactPoiW);
-          }
-        }
-        const rectW = Math.max(16 * hRatio, x2 - x1);
-
-        let fillCol = "rgba(42, 183, 169, 0.09)";
-        let borderCol = "rgba(42, 183, 169, 0.60)";
-        let midCol = "rgba(42, 183, 169, 0.35)";
+        let fillCol = "rgba(42, 183, 169, 0.08)";
+        let borderCol = "rgba(42, 183, 169, 0.52)";
+        let midCol = "rgba(42, 183, 169, 0.30)";
 
         if (isFib) {
-          fillCol = "rgba(217, 164, 65, 0.12)";
-          borderCol = "rgba(217, 164, 65, 0.72)";
-          midCol = "rgba(217, 164, 65, 0.35)";
+          fillCol = "rgba(217, 164, 65, 0.10)";
+          borderCol = "rgba(217, 164, 65, 0.65)";
+          midCol = "rgba(217, 164, 65, 0.32)";
         } else if (isBull) {
-          fillCol = "rgba(46, 204, 143, 0.14)";
-          borderCol = "rgba(46, 204, 143, 0.78)";
-          midCol = "rgba(46, 204, 143, 0.42)";
+          fillCol = "rgba(46, 204, 143, 0.11)";
+          borderCol = "rgba(46, 204, 143, 0.68)";
+          midCol = "rgba(46, 204, 143, 0.35)";
         } else if (isBear) {
-          fillCol = "rgba(229, 83, 83, 0.14)";
-          borderCol = "rgba(229, 83, 83, 0.78)";
-          midCol = "rgba(229, 83, 83, 0.42)";
+          fillCol = "rgba(229, 83, 83, 0.11)";
+          borderCol = "rgba(229, 83, 83, 0.68)";
+          midCol = "rgba(229, 83, 83, 0.35)";
         }
 
         ctx.fillStyle = fillCol;
-        ctx.fillRect(x1, rectTop, rectW, rectH);
+        ctx.fillRect(b.x1, b.rectTop, b.rectW, b.rectH);
 
         ctx.strokeStyle = borderCol;
         ctx.lineWidth = Math.max(1, Math.round(1 * vRatio));
         ctx.setLineDash(isFib ? [3 * hRatio, 3 * hRatio] : []);
-        ctx.strokeRect(x1 + 0.5, rectTop + 0.5, Math.max(1, rectW - 1), Math.max(1, rectH - 1));
+        ctx.strokeRect(b.x1 + 0.5, b.rectTop + 0.5, Math.max(1, b.rectW - 1), Math.max(1, b.rectH - 1));
 
-        // Asian Range dashed sweep lines extending right
-        if (isAsian && x1 + rectW < width - 4 * hRatio) {
+        // Subtle proximal ray extending to right edge for visible origin POIs
+        if (!isAsian && !b.isRightBand && b.x2 < width - 6 * hRatio) {
+          const proxY = isBull ? b.rectTop + 0.5 : b.rectTop + b.rectH - 0.5;
           ctx.save();
-          ctx.strokeStyle = "rgba(42, 183, 169, 0.38)";
+          ctx.strokeStyle = midCol;
           ctx.lineWidth = Math.max(1, Math.round(1 * vRatio));
           ctx.setLineDash([4 * hRatio, 4 * hRatio]);
           ctx.beginPath();
-          ctx.moveTo(x1 + rectW, rectTop + 0.5);
-          ctx.lineTo(width, rectTop + 0.5);
-          ctx.moveTo(x1 + rectW, rectTop + rectH - 0.5);
-          ctx.lineTo(width, rectTop + rectH - 0.5);
+          ctx.moveTo(b.x2, proxY);
+          ctx.lineTo(width, proxY);
           ctx.stroke();
           ctx.restore();
         }
 
-        // 50% midline inside box
-        if (vis.midlines && rectH >= 14 * vRatio) {
-          const yMid = Math.round(rectTop + rectH / 2) + 0.5;
+        // Asian Range dashed extensions
+        if (isAsian && b.x1 + b.rectW < width - 4 * hRatio) {
+          ctx.save();
+          ctx.strokeStyle = "rgba(42, 183, 169, 0.36)";
+          ctx.lineWidth = Math.max(1, Math.round(1 * vRatio));
+          ctx.setLineDash([4 * hRatio, 4 * hRatio]);
+          ctx.beginPath();
+          ctx.moveTo(b.x1 + b.rectW, b.rectTop + 0.5);
+          ctx.lineTo(width, b.rectTop + 0.5);
+          ctx.moveTo(b.x1 + b.rectW, b.rectTop + b.rectH - 0.5);
+          ctx.lineTo(width, b.rectTop + b.rectH - 0.5);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // 50% midline
+        if (vis.midlines && b.rectH >= 14 * vRatio) {
+          const yMid = Math.round(b.rectTop + b.rectH / 2) + 0.5;
           ctx.save();
           ctx.strokeStyle = midCol;
           ctx.lineWidth = Math.max(1, Math.round(1 * vRatio));
           ctx.setLineDash([3 * hRatio, 3 * hRatio]);
           ctx.beginPath();
-          ctx.moveTo(x1, yMid);
-          ctx.lineTo(x1 + rectW, yMid);
+          ctx.moveTo(b.x1, yMid);
+          ctx.lineTo(b.x1 + b.rectW, yMid);
           ctx.stroke();
           ctx.restore();
         }
       }
 
-      // 2. Structure Break Lines (behind candles, crisp endpoints)
+      // 2. Annotations (Structure Break lines)
       for (const a of annotations) {
         if (a.kind !== "line") continue;
         const y = toY(a.price);
         const xStart = toX(a.startTime);
         const xEnd = toX(a.endTime);
         if (y === null || xStart === null || xEnd === null) continue;
-
-        const x1 = Math.min(xStart, xEnd);
-        const x2 = Math.max(xStart, xEnd);
-        const col = a.color || "#2ecc8f";
-
         ctx.save();
-        ctx.strokeStyle = col;
+        ctx.strokeStyle = a.color || "#2ecc8f";
         ctx.lineWidth = Math.max(1.5, Math.round(1.5 * vRatio));
         ctx.setLineDash(a.dashed ? [4 * hRatio, 3 * hRatio] : []);
         ctx.beginPath();
-        ctx.moveTo(x1, y + 0.5);
-        ctx.lineTo(x2, y + 0.5);
+        ctx.moveTo(Math.min(xStart, xEnd), y + 0.5);
+        ctx.lineTo(Math.max(xStart, xEnd), y + 0.5);
         ctx.stroke();
         ctx.restore();
       }
 
-      // 3. Trade Risk/Reward Shaded Regions
-      for (const t of trades) {
-        if (t.status !== "OPEN" || !t.entry) continue;
-        const yEntry = toY(t.entry);
-        const ySl = t.sl ? toY(t.sl) : null;
-        const yTp1 = t.tp1 ? toY(t.tp1) : null;
-        const yTp2 = t.tp2 ? toY(t.tp2) : null;
-        if (yEntry === null) continue;
+      // 3. Trade Entry & Exit Visualizations (OPEN + CLOSED trades)
+      if (vis.trades) {
+        for (const t of trades) {
+          if (!t.entry) continue;
+          const yEntry = toY(t.entry);
+          const ySl = t.sl ? toY(t.sl) : null;
+          const yTp1 = t.tp1 ? toY(t.tp1) : null;
+          const yTp2 = t.tp2 ? toY(t.tp2) : null;
+          if (yEntry === null) continue;
 
-        let xStart = t.startTime ? toX(t.startTime) : Math.round(width * 0.68);
-        if (xStart === null) xStart = Math.round(width * 0.68);
-        let xEnd = t.endTime ? toX(t.endTime) : width;
-        if (xEnd === null || xEnd <= xStart + 10 * hRatio) xEnd = width;
-        const boxW = Math.max(12 * hRatio, xEnd - xStart);
+          if (t.status === "OPEN") {
+            let xStart = t.entryTime ? toX(t.entryTime) : Math.round(width * 0.65);
+            if (xStart === null) xStart = Math.round(width * 0.65);
+            const boxW = Math.max(16 * hRatio, width - xStart);
 
-        if (yTp2 !== null) {
-          const top = Math.min(yEntry, yTp2);
-          ctx.fillStyle = "rgba(46, 204, 143, 0.09)";
-          ctx.fillRect(xStart, top, boxW, Math.max(2 * vRatio, Math.abs(yTp2 - yEntry)));
-        }
-        if (yTp1 !== null) {
-          const top = Math.min(yEntry, yTp1);
-          ctx.fillStyle = "rgba(46, 204, 143, 0.14)";
-          ctx.fillRect(xStart, top, boxW, Math.max(2 * vRatio, Math.abs(yTp1 - yEntry)));
-        }
-        if (ySl !== null) {
-          const top = Math.min(yEntry, ySl);
-          ctx.fillStyle = "rgba(229, 83, 83, 0.15)";
-          ctx.fillRect(xStart, top, boxW, Math.max(2 * vRatio, Math.abs(ySl - yEntry)));
-        }
+            if (yTp2 !== null) {
+              ctx.fillStyle = "rgba(46, 204, 143, 0.08)";
+              ctx.fillRect(xStart, Math.min(yEntry, yTp2), boxW, Math.max(2 * vRatio, Math.abs(yTp2 - yEntry)));
+            }
+            if (yTp1 !== null) {
+              ctx.fillStyle = "rgba(46, 204, 143, 0.14)";
+              ctx.fillRect(xStart, Math.min(yEntry, yTp1), boxW, Math.max(2 * vRatio, Math.abs(yTp1 - yEntry)));
+            }
+            if (ySl !== null) {
+              ctx.fillStyle = "rgba(229, 83, 83, 0.14)";
+              ctx.fillRect(xStart, Math.min(yEntry, ySl), boxW, Math.max(2 * vRatio, Math.abs(ySl - yEntry)));
+            }
 
-        ctx.strokeStyle = "#eef2f6";
-        ctx.lineWidth = Math.max(1, Math.round(1.5 * vRatio));
-        ctx.setLineDash([]);
-        ctx.beginPath();
-        ctx.moveTo(xStart, yEntry + 0.5);
-        ctx.lineTo(xEnd, yEntry + 0.5);
-        ctx.stroke();
+            ctx.strokeStyle = "#eef2f6";
+            ctx.lineWidth = Math.max(1.5, Math.round(1.5 * vRatio));
+            ctx.setLineDash([]);
+            ctx.beginPath();
+            ctx.moveTo(xStart, yEntry + 0.5);
+            ctx.lineTo(width, yEntry + 0.5);
+            ctx.stroke();
+          } else {
+            // Closed trade: draw entry -> exit connector if coordinates are on chart, or subtle reference lines
+            const xIn = toX(t.entryTime || t.time);
+            const xOut = t.exitTime ? toX(t.exitTime) : null;
+            const yExit = t.exitPrice ? toY(t.exitPrice) : null;
+            const win = (t.pnl || 0) >= 0;
+            const legCol = win ? "rgba(46, 204, 143, 0.78)" : "rgba(229, 83, 83, 0.78)";
+
+            if (xIn !== null && xOut !== null && yExit !== null) {
+              ctx.save();
+              ctx.strokeStyle = legCol;
+              ctx.lineWidth = Math.max(2, Math.round(2 * vRatio));
+              ctx.setLineDash([5 * hRatio, 3 * hRatio]);
+              ctx.beginPath();
+              ctx.moveTo(xIn, yEntry);
+              ctx.lineTo(xOut, yExit);
+              ctx.stroke();
+              ctx.restore();
+            } else {
+              // Short left/right dashed ray for entry & exit price when bar is off-screen
+              ctx.save();
+              ctx.strokeStyle = "rgba(238, 242, 246, 0.25)";
+              ctx.lineWidth = Math.max(1, Math.round(1 * vRatio));
+              ctx.setLineDash([3 * hRatio, 4 * hRatio]);
+              ctx.beginPath();
+              ctx.moveTo(Math.round(width * 0.65), yEntry + 0.5);
+              ctx.lineTo(width, yEntry + 0.5);
+              if (yExit !== null) {
+                ctx.strokeStyle = win ? "rgba(46, 204, 143, 0.35)" : "rgba(229, 83, 83, 0.35)";
+                ctx.moveTo(Math.round(width * 0.65), yExit + 0.5);
+                ctx.lineTo(width, yExit + 0.5);
+              }
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+        }
       }
 
       ctx.restore();
@@ -251,12 +341,12 @@ class ZoneTopRenderer {
       const vis = this._source._visibility;
       const zones = this._source._zones || [];
       const trades = this._source._trades || [];
-      const annotations = this._source._annotations || [];
       const digits = this._source._digits || 5;
+      const occupied = [];
 
       ctx.save();
 
-      // 1. Zone Labels (Top layer, crisp & legible)
+      // 1. Clean Non-Overlapping Zone Labels
       for (const z of zones) {
         const isAsian = z.type === "ASIAN_RANGE";
         const isFib = z.type === "FIB_OTE";
@@ -267,140 +357,110 @@ class ZoneTopRenderer {
         if (isBull && !vis.bullPoi) continue;
         if (isBear && !vis.bearPoi) continue;
 
-        const yTop = toY(z.top);
-        const yBot = toY(z.bottom);
-        if (yTop === null || yBot === null) continue;
+        const b = computeZoneBounds(z, width, hRatio, vRatio, toX, toY);
+        if (!b) continue;
 
-        const rectTop = Math.min(yTop, yBot);
-        const rectH = Math.max(2 * vRatio, Math.abs(yBot - yTop));
-
-        let x1 = toX(z.startTime);
-        if (x1 === null) x1 = 0;
-        x1 = Math.max(0, Math.min(width - 14 * hRatio, x1));
-
-        const maxCompactPoiW = Math.round(105 * hRatio);
-        let x2 = isAsian ? width : Math.min(width, x1 + maxCompactPoiW);
-        if (z.endTime && z.endTime > 0) {
-          const endCoord = toX(z.endTime);
-          if (endCoord !== null && endCoord > x1 + 6 * hRatio) {
-            x2 = isAsian ? Math.min(width, endCoord) : Math.min(width, endCoord, x1 + maxCompactPoiW);
-          }
-        }
-        const rectW = Math.max(16 * hRatio, x2 - x1);
-
-        let borderCol = "rgba(42, 183, 169, 0.72)";
+        let borderCol = "rgba(42, 183, 169, 0.68)";
         let tagText = "#45cbbd";
         if (isFib) {
-          borderCol = "rgba(217, 164, 65, 0.78)";
+          borderCol = "rgba(217, 164, 65, 0.72)";
           tagText = "#d9a441";
         } else if (isBull) {
-          borderCol = "rgba(46, 204, 143, 0.80)";
+          borderCol = "rgba(46, 204, 143, 0.78)";
           tagText = "#2ecc8f";
         } else if (isBear) {
-          borderCol = "rgba(229, 83, 83, 0.80)";
+          borderCol = "rgba(229, 83, 83, 0.78)";
           tagText = "#e55353";
         }
 
         let kindTag = z.poiKind || "POI";
-        if (z.timeframe) kindTag = `${kindTag} ${z.timeframe}`;
+        if (z.timeframe) kindTag = `${z.timeframe} ${kindTag}`;
 
         const labelText = z.label
           ? z.label
           : (isAsian
               ? `Asian ${z.bottom.toFixed(digits)}-${z.top.toFixed(digits)}`
-              : `${kindTag} ${isBull ? "Bull" : "Bear"} ${z.bottom.toFixed(digits)}-${z.top.toFixed(digits)}`);
+              : `${kindTag} ${z.bottom.toFixed(digits)}-${z.top.toFixed(digits)}`);
 
-        let labelX = x1;
-        let labelY = rectTop + Math.round(5 * vRatio);
-        let alignRight = false;
+        let labelX = b.isRightBand ? b.x2 - Math.round(4 * hRatio) : b.x1;
+        let alignRight = b.isRightBand;
+        let labelY = isAsian
+          ? b.rectTop + Math.round(4 * vRatio)
+          : (isBull ? b.rectTop + b.rectH + Math.round(4 * vRatio) : b.rectTop - Math.round(21 * vRatio));
 
-        if (z.labelSide === "left") {
-          labelX = x1 - Math.round(6 * hRatio);
-          labelY = rectTop + Math.round(rectH / 2) - Math.round(9 * vRatio);
-          alignRight = true;
-        } else if (z.labelSide === "bottom") {
-          labelY = rectTop + rectH + Math.round(5 * vRatio);
-        } else if (z.labelSide === "top") {
-          labelY = rectTop - Math.round(22 * vRatio);
-        } else if (!isAsian && !isFib) {
-          labelY = isBull ? rectTop + rectH + Math.round(5 * vRatio) : rectTop - Math.round(22 * vRatio);
-        }
-
-        drawTag(labelText, labelX, labelY, "rgba(11, 15, 20, 0.94)", tagText, alignRight, borderCol);
+        drawTag(labelText, labelX, labelY, "rgba(11, 15, 20, 0.94)", tagText, alignRight, borderCol, occupied);
       }
 
-      // 2. Structure Break Nodes & Labels
-      for (const a of annotations) {
-        if (a.kind === "line") {
-          const y = toY(a.price);
-          const xStart = toX(a.startTime);
-          const xEnd = toX(a.endTime);
-          if (y === null || xStart === null || xEnd === null) continue;
+      // 2. Trade Entry & Exit Nodes and Price Pills
+      if (vis.trades) {
+        for (const t of trades) {
+          if (!t.entry) continue;
+          const yEntry = toY(t.entry);
+          const ySl = t.sl ? toY(t.sl) : null;
+          const yTp1 = t.tp1 ? toY(t.tp1) : null;
+          const yTp2 = t.tp2 ? toY(t.tp2) : null;
+          if (yEntry === null) continue;
 
-          const x1 = Math.min(xStart, xEnd);
-          const x2 = Math.max(xStart, xEnd);
-          const col = a.color || "#2ecc8f";
+          if (t.status === "OPEN") {
+            const xIn = toX(t.entryTime || t.time);
+            if (xIn !== null) {
+              ctx.fillStyle = "#2ab7a9";
+              ctx.beginPath();
+              ctx.arc(xIn, yEntry, Math.max(4, Math.round(4 * hRatio)), 0, Math.PI * 2);
+              ctx.fill();
+              ctx.strokeStyle = "#eef2f6";
+              ctx.lineWidth = Math.max(1.5, Math.round(1.5 * vRatio));
+              ctx.stroke();
+            }
+            const xRight = width - Math.round(6 * hRatio);
+            if (yTp2 !== null) {
+              drawTag(`TP2 ${t.tp2.toFixed(digits)}`, xRight, yTp2 - Math.round(18 * vRatio), "rgba(11, 15, 20, 0.95)", "#2ecc8f", true, "rgba(46, 204, 143, 0.6)", occupied);
+            }
+            if (yTp1 !== null) {
+              drawTag(`TP1 ${t.tp1.toFixed(digits)}`, xRight, yTp1 - Math.round(9 * vRatio), "rgba(11, 15, 20, 0.95)", "#2ecc8f", true, "rgba(46, 204, 143, 0.7)", occupied);
+            }
+            if (ySl !== null) {
+              drawTag(`SL ${t.sl.toFixed(digits)}`, xRight, ySl + Math.round(4 * vRatio), "rgba(11, 15, 20, 0.95)", "#e55353", true, "rgba(229, 83, 83, 0.7)", occupied);
+            }
+            drawTag(`${t.direction} IN ${t.entry.toFixed(digits)}`, xRight, yEntry - Math.round(9 * vRatio), "rgba(11, 15, 20, 0.96)", "#eef2f6", true, "#2ab7a9", occupied);
+          } else {
+            const xIn = toX(t.entryTime || t.time);
+            const xOut = t.exitTime ? toX(t.exitTime) : null;
+            const yExit = t.exitPrice ? toY(t.exitPrice) : null;
+            const win = (t.pnl || 0) >= 0;
+            const exCol = win ? "#2ecc8f" : "#e55353";
+            const pnlStr = `${win ? "+" : ""}$${(t.pnl || 0).toFixed(2)}`;
+            const targetLbl = t.targetStatus || "Closed";
 
-          ctx.fillStyle = col;
-          ctx.beginPath();
-          ctx.arc(x1, y, Math.max(2.5, Math.round(2.5 * hRatio)), 0, Math.PI * 2);
-          ctx.fill();
+            if (xIn !== null) {
+              ctx.fillStyle = "#2ab7a9";
+              ctx.beginPath();
+              ctx.arc(xIn, yEntry, Math.max(4, Math.round(4 * hRatio)), 0, Math.PI * 2);
+              ctx.fill();
+              ctx.strokeStyle = "#eef2f6";
+              ctx.lineWidth = Math.max(1.5, Math.round(1.5 * vRatio));
+              ctx.stroke();
+              drawTag(`IN ${t.entry.toFixed(digits)}`, xIn, yEntry - Math.round(22 * vRatio), "rgba(11, 15, 20, 0.95)", "#eef2f6", false, "#2ab7a9", occupied);
+            } else {
+              drawTag(`#${t.ticket} IN ${t.entry.toFixed(digits)}`, width - Math.round(6 * hRatio), yEntry - Math.round(9 * vRatio), "rgba(11, 15, 20, 0.92)", "#b7c2d0", true, "#2ab7a9", occupied);
+            }
 
-          if (a.markBreak) {
-            ctx.beginPath();
-            ctx.arc(x2, y, Math.max(4.5, Math.round(4.5 * hRatio)), 0, Math.PI * 2);
-            ctx.fillStyle = "rgba(11, 15, 20, 0.96)";
-            ctx.fill();
-            ctx.strokeStyle = col;
-            ctx.lineWidth = Math.max(1.5, Math.round(1.5 * vRatio));
-            ctx.stroke();
+            if (yExit !== null) {
+              if (xOut !== null) {
+                ctx.fillStyle = exCol;
+                ctx.beginPath();
+                ctx.arc(xOut, yExit, Math.max(4.5, Math.round(4.5 * hRatio)), 0, Math.PI * 2);
+                ctx.fill();
+                ctx.strokeStyle = "#eef2f6";
+                ctx.lineWidth = Math.max(1.5, Math.round(1.5 * vRatio));
+                ctx.stroke();
+                drawTag(`${targetLbl} ${t.exitPrice.toFixed(digits)} (${pnlStr})`, xOut, yExit + Math.round(8 * vRatio), "rgba(11, 15, 20, 0.96)", exCol, false, exCol, occupied);
+              } else {
+                drawTag(`${targetLbl} ${t.exitPrice.toFixed(digits)} (${pnlStr})`, width - Math.round(6 * hRatio), yExit + Math.round(6 * vRatio), "rgba(11, 15, 20, 0.95)", exCol, true, exCol, occupied);
+              }
+            }
           }
-
-          if (a.label) {
-            const labelY = a.above ? y - Math.round(22 * vRatio) : y + Math.round(6 * vRatio);
-            const anchorX = a.align === "left" ? x1 : (a.align === "mid" ? Math.round((x1 + x2) / 2) : x2);
-            drawTag(a.label, anchorX, labelY, "rgba(11, 15, 20, 0.95)", col, a.align === "left", col);
-          }
-        } else if (a.kind === "point") {
-          const x = toX(a.time);
-          const y = toY(a.price);
-          if (x === null || y === null) continue;
-          const col = a.color || "#eef2f6";
-
-          ctx.fillStyle = col;
-          ctx.beginPath();
-          ctx.arc(x, y, Math.max(3, Math.round(3.5 * hRatio)), 0, Math.PI * 2);
-          ctx.fill();
-
-          if (a.label) {
-            const labelY = a.above ? y - Math.round(22 * vRatio) : y + Math.round(7 * vRatio);
-            drawTag(a.label, x - Math.round(14 * hRatio), labelY, "rgba(11, 15, 20, 0.94)", col, false, a.outline ? col : null);
-          }
         }
-      }
-
-      // 3. Trade Price Tags (Aligned cleanly to right edge)
-      for (const t of trades) {
-        if (t.status !== "OPEN" || !t.entry) continue;
-        const yEntry = toY(t.entry);
-        const ySl = t.sl ? toY(t.sl) : null;
-        const yTp1 = t.tp1 ? toY(t.tp1) : null;
-        const yTp2 = t.tp2 ? toY(t.tp2) : null;
-        if (yEntry === null) continue;
-
-        let xEnd = t.endTime ? toX(t.endTime) : width;
-        if (xEnd === null) xEnd = width;
-
-        if (yTp2 !== null) {
-          drawTag(`TP2 ${t.tp2.toFixed(digits)} (25%)`, xEnd - Math.round(6 * hRatio), yTp2 - Math.round(20 * vRatio), "rgba(11, 15, 20, 0.95)", "#2ecc8f", true, "rgba(46, 204, 143, 0.6)");
-        }
-        if (yTp1 !== null) {
-          drawTag(`TP1 ${t.tp1.toFixed(digits)} (75% + BE)`, xEnd - Math.round(6 * hRatio), yTp1 - Math.round(10 * vRatio), "rgba(11, 15, 20, 0.95)", "#2ecc8f", true, "rgba(46, 204, 143, 0.7)");
-        }
-        if (ySl !== null) {
-          drawTag(`SL ${t.sl.toFixed(digits)}`, xEnd - Math.round(6 * hRatio), ySl + Math.round(4 * vRatio), "rgba(11, 15, 20, 0.95)", "#e55353", true, "rgba(229, 83, 83, 0.7)");
-        }
-        drawTag(`Entry ${t.entry.toFixed(digits)}`, xEnd - Math.round(6 * hRatio), yEntry - Math.round(9 * vRatio), "rgba(11, 15, 20, 0.96)", "#eef2f6", true, "#8794a6");
       }
 
       ctx.restore();
@@ -409,17 +469,13 @@ class ZoneTopRenderer {
 }
 
 class ZoneBottomPaneView {
-  constructor(source) {
-    this._renderer = new ZoneBottomRenderer(source);
-  }
+  constructor(source) { this._renderer = new ZoneBottomRenderer(source); }
   zOrder() { return "bottom"; }
   renderer() { return this._renderer; }
 }
 
 class ZoneTopPaneView {
-  constructor(source) {
-    this._renderer = new ZoneTopRenderer(source);
-  }
+  constructor(source) { this._renderer = new ZoneTopRenderer(source); }
   zOrder() { return "top"; }
   renderer() { return this._renderer; }
 }
@@ -437,7 +493,8 @@ class ZoneOverlayPrimitive {
       asian: true,
       bullPoi: true,
       bearPoi: true,
-      midlines: true
+      trades: true,
+      midlines: true,
     };
     this._paneViews = [new ZoneBottomPaneView(this), new ZoneTopPaneView(this)];
   }
@@ -454,9 +511,7 @@ class ZoneOverlayPrimitive {
     this._requestUpdate = null;
   }
 
-  paneViews() {
-    return this._paneViews;
-  }
+  paneViews() { return this._paneViews; }
 
   setZones(zones, digits) {
     this._zones = Array.isArray(zones) ? zones : [];

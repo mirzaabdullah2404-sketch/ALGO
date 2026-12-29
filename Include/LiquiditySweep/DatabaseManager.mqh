@@ -102,7 +102,15 @@ bool InitDatabase(string dbName = "LiquiditySweep.sqlite")
                       "volume REAL NOT NULL,"
                       "pnl REAL NOT NULL,"
                       "status TEXT NOT NULL,"       // OPEN, CLOSED
-                      "timestamp INTEGER NOT NULL);";
+                      "timestamp INTEGER NOT NULL,"
+                      "entry_time INTEGER DEFAULT 0,"
+                      "exit_price REAL DEFAULT 0.0,"
+                      "exit_time INTEGER DEFAULT 0,"
+                      "close_reason TEXT DEFAULT '',"
+                      "tp1_hit INTEGER DEFAULT 0,"
+                      "tp2_hit INTEGER DEFAULT 0,"
+                      "sl_hit INTEGER DEFAULT 0,"
+                      "setup_json TEXT DEFAULT '');";
 
    // Table: zones (Asian range, POI, FVG, Breakers)
    string sqlZones = "CREATE TABLE IF NOT EXISTS zones ("
@@ -150,6 +158,16 @@ bool InitDatabase(string dbName = "LiquiditySweep.sqlite")
       CloseDatabase();
       return false;
    }
+
+   // Safe additive migration for existing SQLite databases created by earlier EA builds
+   EnsureTradesColumn("entry_time", "INTEGER DEFAULT 0");
+   EnsureTradesColumn("exit_price", "REAL DEFAULT 0.0");
+   EnsureTradesColumn("exit_time", "INTEGER DEFAULT 0");
+   EnsureTradesColumn("close_reason", "TEXT DEFAULT ''");
+   EnsureTradesColumn("tp1_hit", "INTEGER DEFAULT 0");
+   EnsureTradesColumn("tp2_hit", "INTEGER DEFAULT 0");
+   EnsureTradesColumn("sl_hit", "INTEGER DEFAULT 0");
+   EnsureTradesColumn("setup_json", "TEXT DEFAULT ''");
 
    g_lastLoggedBalance   = -1.0;
    g_lastLoggedEquity    = -1.0;
@@ -238,13 +256,71 @@ bool LogEquitySnapshot(bool forceWrite = false)
 }
 
 //+------------------------------------------------------------------+
+//| Safe Additive Column Migration for Existing SQLite DBs           |
+//+------------------------------------------------------------------+
+void EnsureTradesColumn(const string colName, const string colDef)
+{
+   if(g_dbHandle == INVALID_HANDLE) return;
+   int checkReq = DatabasePrepare(g_dbHandle, "PRAGMA table_info(trades);");
+   if(checkReq == INVALID_HANDLE) return;
+
+   bool found = false;
+   while(DatabaseRead(checkReq))
+   {
+      string existing = "";
+      if(DatabaseColumnText(checkReq, 1, existing) && existing == colName)
+      {
+         found = true;
+         break;
+      }
+   }
+   DatabaseFinalize(checkReq);
+
+   if(!found)
+   {
+      string alterSql = StringFormat("ALTER TABLE trades ADD COLUMN %s %s;", colName, colDef);
+      DatabaseExecute(g_dbHandle, alterSql);
+   }
+}
+
+//+------------------------------------------------------------------+
 //| Log Trade Event (Parameterized)                                  |
 //+------------------------------------------------------------------+
-bool LogTradeEvent(ulong ticket, string symbol, int direction, double entry, double sl, double tp1, double tp2, double volume, double pnl, string status)
+bool LogTradeEvent(ulong ticket, string symbol, int direction, double entry, double sl, double tp1, double tp2,
+                   double volume, double pnl, string status,
+                   datetime entryTime = 0, double exitPrice = 0.0, datetime exitTime = 0,
+                   string closeReason = "", int tp1Hit = 0, int tp2Hit = 0, int slHit = 0, string setupJson = "")
 {
    if(g_dbHandle == INVALID_HANDLE) return false;
    if(symbol == NULL || symbol == "") return false;
    if(status == NULL || status == "") status = "OPEN";
+   if(closeReason == NULL) closeReason = "";
+   if(setupJson == NULL) setupJson = "";
+
+   // Preserve earlier entry_time / setup_json / tp1 / tp2 if already recorded
+   long prevEntryTime = (long)entryTime;
+   string prevSetup = setupJson;
+   double prevTp1 = tp1;
+   double prevTp2 = tp2;
+   int prevReq = DatabasePrepare(g_dbHandle, "SELECT entry_time, setup_json, tp1, tp2 FROM trades WHERE ticket = ?1 LIMIT 1;");
+   if(prevReq != INVALID_HANDLE)
+   {
+      if(DatabaseBind(prevReq, 0, (long)ticket) && DatabaseRead(prevReq))
+      {
+         long et = 0;
+         string sj = "";
+         double p1 = 0.0, p2 = 0.0;
+         DatabaseColumnLong(prevReq, 0, et);
+         DatabaseColumnText(prevReq, 1, sj);
+         DatabaseColumnDouble(prevReq, 2, p1);
+         DatabaseColumnDouble(prevReq, 3, p2);
+         if(prevEntryTime <= 0 && et > 0) prevEntryTime = et;
+         if(prevSetup == "" && sj != "") prevSetup = sj;
+         if(prevTp1 <= 0.0 && p1 > 0.0) prevTp1 = p1;
+         if(prevTp2 <= 0.0 && p2 > 0.0) prevTp2 = p2;
+      }
+      DatabaseFinalize(prevReq);
+   }
 
    // Remove prior state row for this ticket so each trade has one clean up-to-date record
    int delReq = DatabasePrepare(g_dbHandle, "DELETE FROM trades WHERE ticket = ?1;");
@@ -256,9 +332,12 @@ bool LogTradeEvent(ulong ticket, string symbol, int direction, double entry, dou
    }
 
    datetime now = TimeCurrent();
+   if(prevEntryTime <= 0) prevEntryTime = (long)now;
+
    int req = DatabasePrepare(g_dbHandle,
-                             "INSERT INTO trades (ticket, symbol, direction, entry, sl, tp1, tp2, volume, pnl, status, timestamp) "
-                             "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11);");
+                             "INSERT INTO trades (ticket, symbol, direction, entry, sl, tp1, tp2, volume, pnl, status, timestamp, "
+                             "entry_time, exit_price, exit_time, close_reason, tp1_hit, tp2_hit, sl_hit, setup_json) "
+                             "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19);");
    if(req == INVALID_HANDLE)
    {
       PrintFormat("[DB ERROR] LogTradeEvent prepare failed. Error: %d", GetLastError());
@@ -270,12 +349,20 @@ bool LogTradeEvent(ulong ticket, string symbol, int direction, double entry, dou
              DatabaseBind(req, 2, direction) &&
              DatabaseBind(req, 3, entry) &&
              DatabaseBind(req, 4, sl) &&
-             DatabaseBind(req, 5, tp1) &&
-             DatabaseBind(req, 6, tp2) &&
+             DatabaseBind(req, 5, prevTp1) &&
+             DatabaseBind(req, 6, prevTp2) &&
              DatabaseBind(req, 7, volume) &&
              DatabaseBind(req, 8, pnl) &&
              DatabaseBind(req, 9, status) &&
-             DatabaseBind(req, 10, (long)now);
+             DatabaseBind(req, 10, (long)now) &&
+             DatabaseBind(req, 11, prevEntryTime) &&
+             DatabaseBind(req, 12, exitPrice) &&
+             DatabaseBind(req, 13, (long)exitTime) &&
+             DatabaseBind(req, 14, closeReason) &&
+             DatabaseBind(req, 15, tp1Hit) &&
+             DatabaseBind(req, 16, tp2Hit) &&
+             DatabaseBind(req, 17, slHit) &&
+             DatabaseBind(req, 18, prevSetup);
 
    if(ok)
    {

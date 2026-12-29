@@ -2,15 +2,15 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>LiquiditySweep — Paper Trading Desk</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>LiquiditySweep - Paper Trading Desk</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/tokens.css?v=20261219e">
-  <link rel="stylesheet" href="/static/style.css?v=20261219e">
-  <script src="/static/lightweight-charts.js?v=20261219e"></script>
-  <script src="/static/zone-overlay.js?v=20261219e"></script>
+  <link rel="stylesheet" href="/static/tokens.css?v=20261229a">
+  <link rel="stylesheet" href="/static/style.css?v=20261229a">
+  <script src="/static/lightweight-charts.js?v=20261229a"></script>
+  <script src="/static/zone-overlay.js?v=20261229a"></script>
 </head>
 <body>
 
@@ -33,10 +33,24 @@
     </div>
 
     <div class="topbar-status">
+      <button class="alerts-btn" id="open-alerts-btn" type="button" title="Configure trade screenshot alerts">
+        Alerts <span class="alerts-dot" id="alerts-dot"></span>
+      </button>
       <span class="clock-readout" id="utc-clock">00:00:00 UTC</span>
       <span class="status-pill status-live" id="connection-status">Connected</span>
     </div>
   </header>
+
+  <!-- Mobile Quick Switch & Search Strip (visible <= 860px) -->
+  <div class="mobile-quickbar" aria-label="Mobile quick controls">
+    <div class="mobile-search-wrap">
+      <input type="search" id="mobile-pair-search" class="pair-search-input" placeholder="Search pair (e.g. EUR, XAU)..." autocomplete="off" aria-label="Search trading pair">
+    </div>
+    <div class="mobile-equity-chip">
+      <span id="mob-stat-equity">-</span>
+      <strong id="mob-stat-pnl">$0.00</strong>
+    </div>
+  </div>
 
   <!-- 3-Column Trading Desk Workbench -->
   <div class="workbench">
@@ -82,6 +96,9 @@
             <button class="legend-toggle is-on" data-layer="bearPoi" aria-pressed="true" type="button">
               <i class="swatch swatch-bear"></i>Bear POI
             </button>
+            <button class="legend-toggle is-on" data-layer="trades" aria-pressed="true" type="button">
+              <i class="swatch swatch-trade"></i>Trades
+            </button>
             <button class="legend-toggle is-on" data-layer="midlines" aria-pressed="true" type="button">
               <i class="swatch swatch-mid"></i>50% Mid
             </button>
@@ -94,15 +111,15 @@
         <!-- OHLC & Key Levels Strip -->
         <div class="levels-strip">
           <div class="ohlc-group">
-            <span>O <strong id="leg-open">—</strong></span>
-            <span>H <strong id="leg-high">—</strong></span>
-            <span>L <strong id="leg-low">—</strong></span>
-            <span>C <strong id="leg-close">—</strong></span>
+            <span>O <strong id="leg-open">-</strong></span>
+            <span>H <strong id="leg-high">-</strong></span>
+            <span>L <strong id="leg-low">-</strong></span>
+            <span>C <strong id="leg-close">-</strong></span>
             <span id="leg-change" class="chg-val">0.00%</span>
           </div>
           <div class="key-levels-group">
-            <span>Asian <strong class="val-accent" id="sub-asian-range">—</strong></span>
-            <span>Nearest POI <strong class="val-bull" id="sub-poi-range">—</strong></span>
+            <span>Asian <strong class="val-accent" id="sub-asian-range">-</strong></span>
+            <span>Current POI <strong class="val-bull" id="sub-poi-range">-</strong></span>
           </div>
         </div>
 
@@ -111,13 +128,49 @@
       </section>
 
       <!-- Bottom Tabbed Operations Dock -->
-      <section class="dock-panel" aria-label="Scanner, orders, and equity">
+      <section class="dock-panel" aria-label="Scanner, orders, targets, and reports">
+
+        <!-- Target Achievement Summary Strip -->
+        <div class="target-stats-bar" aria-label="Trade execution and target summary">
+          <div class="tstat-chip">
+            <span class="tstat-lbl">Total Trades</span>
+            <strong class="tstat-val" id="tstat-total">0</strong>
+          </div>
+          <div class="tstat-chip">
+            <span class="tstat-lbl">Open</span>
+            <strong class="tstat-val val-accent" id="tstat-open">0</strong>
+          </div>
+          <div class="tstat-chip">
+            <span class="tstat-lbl">TP1 Hit</span>
+            <strong class="tstat-val text-bull" id="tstat-tp1">0</strong>
+          </div>
+          <div class="tstat-chip">
+            <span class="tstat-lbl">TP2 Hit</span>
+            <strong class="tstat-val text-bull" id="tstat-tp2">0</strong>
+          </div>
+          <div class="tstat-chip">
+            <span class="tstat-lbl">SL Hit</span>
+            <strong class="tstat-val text-bear" id="tstat-sl">0</strong>
+          </div>
+          <div class="tstat-chip">
+            <span class="tstat-lbl">Win Rate</span>
+            <strong class="tstat-val" id="tstat-wr">0.0%</strong>
+          </div>
+          <div class="tstat-chip">
+            <span class="tstat-lbl">Net PnL</span>
+            <strong class="tstat-val" id="tstat-pnl">$0.00</strong>
+          </div>
+        </div>
+
         <div class="dock-tabs" role="tablist">
           <button class="dock-tab active" data-tab="scanner" role="tab" aria-selected="true" type="button">
             Pairs &amp; Zones
           </button>
           <button class="dock-tab" data-tab="orders" role="tab" aria-selected="false" type="button">
             Paper Orders <span class="tab-count" id="trade-count-badge">0</span>
+          </button>
+          <button class="dock-tab" data-tab="reports" role="tab" aria-selected="false" type="button">
+            Trade Reports <span class="tab-count" id="reports-count-badge">0</span>
           </button>
           <button class="dock-tab" data-tab="equity" role="tab" aria-selected="false" type="button">
             Equity Curve
@@ -135,21 +188,21 @@
                   <th>HTF Bias</th>
                   <th>Asian Range</th>
                   <th class="num">Pts</th>
-                  <th>Active POI</th>
+                  <th>Current POI</th>
                   <th>POIs</th>
                   <th></th>
                 </tr>
               </thead>
               <tbody id="active-pairs-tbody">
                 <tr>
-                  <td colspan="8" class="empty-cell">Loading monitored pairs from MT5 bridge…</td>
+                  <td colspan="8" class="empty-cell">Loading monitored pairs from MT5 bridge...</td>
                 </tr>
               </tbody>
             </table>
           </div>
         </div>
 
-        <!-- Tab 2: Paper Orders -->
+        <!-- Tab 2: Paper Orders & Target Outcomes -->
         <div class="dock-pane" id="pane-orders" role="tabpanel">
           <div class="table-scroll">
             <table class="desk-table" id="trades-table">
@@ -160,26 +213,39 @@
                   <th>Side</th>
                   <th class="num">Lots</th>
                   <th class="num">Entry</th>
+                  <th class="num">Exit</th>
                   <th class="num">SL</th>
-                  <th class="num">TP</th>
+                  <th class="num">TP1 / TP2</th>
+                  <th>Target</th>
                   <th class="num">PnL</th>
-                  <th>Status</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody id="trades-tbody">
                 <tr>
-                  <td colspan="9" class="empty-cell">No paper orders in the current session. Waiting for Kill Zone setup.</td>
+                  <td colspan="11" class="empty-cell">No paper orders recorded yet. Waiting for Kill Zone setup.</td>
                 </tr>
               </tbody>
             </table>
           </div>
         </div>
 
-        <!-- Tab 3: Equity Curve -->
+        <!-- Tab 3: Trade Reports & Screenshots -->
+        <div class="dock-pane" id="pane-reports" role="tabpanel">
+          <div class="reports-toolbar">
+            <span class="reports-hint">Auto-generated chart screenshots with setup &amp; confluence checklist for every trade.</span>
+            <button class="view-chart-btn" id="configure-alerts-inline" type="button">Push Settings</button>
+          </div>
+          <div class="reports-grid" id="reports-grid">
+            <div class="empty-cell">No trade reports generated yet.</div>
+          </div>
+        </div>
+
+        <!-- Tab 4: Equity Curve -->
         <div class="dock-pane" id="pane-equity" role="tabpanel">
           <div class="equity-strip">
-            <span>Equity <strong class="val-accent" id="leg-equity">—</strong></span>
-            <span>Balance <strong id="leg-balance">—</strong></span>
+            <span>Equity <strong class="val-accent" id="leg-equity">-</strong></span>
+            <span>Balance <strong id="leg-balance">-</strong></span>
           </div>
           <div class="equity-canvas" id="equity-chart-container"></div>
         </div>
@@ -187,12 +253,27 @@
 
     </main>
 
-    <!-- Right Rail: Account Telemetry & Paper Engine Rules -->
-    <aside class="telemetry-rail" aria-label="Account telemetry">
+    <!-- Right Rail: Pair Search + Account Telemetry + Paper Engine Rules -->
+    <aside class="telemetry-rail" aria-label="Pair search and account telemetry">
+
+      <!-- Right-Side Pair Search -->
+      <section class="rail-block pair-search-block" aria-label="Pair search">
+        <div class="block-label-row">
+          <span class="block-label">Pair Search</span>
+          <span class="count-chip" id="right-search-count">10 / 10</span>
+        </div>
+        <div class="search-input-wrap">
+          <input type="search" id="right-pair-search" class="pair-search-input" placeholder="Search symbol (EUR, XAU, JPY)..." autocomplete="off" aria-label="Search symbol in right panel">
+          <button type="button" id="clear-pair-search" class="search-clear-btn" title="Clear search" aria-label="Clear pair search" hidden>&times;</button>
+        </div>
+        <div class="pair-search-results" id="right-pair-results" role="listbox" aria-label="Filtered symbols">
+          <!-- Populated dynamically by app.js -->
+        </div>
+      </section>
 
       <section class="rail-block">
         <div class="block-label">Current Equity</div>
-        <div class="hero-metric" id="stat-equity">—</div>
+        <div class="hero-metric" id="stat-equity">-</div>
         <div class="hero-sub">
           Floating PnL <strong id="stat-floating-pnl">$0.00</strong>
         </div>
@@ -201,11 +282,11 @@
       <section class="rail-block metric-list">
         <div class="metric-row">
           <span class="metric-key">Account Balance</span>
-          <span class="metric-val" id="stat-balance">—</span>
+          <span class="metric-val" id="stat-balance">-</span>
         </div>
         <div class="metric-row">
           <span class="metric-key">Free Margin</span>
-          <span class="metric-val" id="stat-free-margin">—</span>
+          <span class="metric-val" id="stat-free-margin">-</span>
         </div>
         <div class="metric-row">
           <span class="metric-key">Realized PnL</span>
@@ -239,8 +320,8 @@
       <section class="rail-block">
         <div class="block-label">Session Windows (NY)</div>
         <div class="rule-list">
-          <div class="rule-row"><span>Asian Range</span><strong>20:00 – 00:00</strong></div>
-          <div class="rule-row"><span>Kill Zone</span><strong>02:00 – 17:00</strong></div>
+          <div class="rule-row"><span>Asian Range</span><strong>20:00 - 00:00</strong></div>
+          <div class="rule-row"><span>Kill Zone</span><strong>02:00 - 17:00</strong></div>
           <div class="rule-row"><span>Daily Reset</span><strong>20:00</strong></div>
         </div>
       </section>
@@ -249,6 +330,67 @@
 
   </div>
 
-  <script src="/static/app.js?v=20261219e"></script>
+  <!-- Trade Report Detail / Screenshot Modal -->
+  <div class="modal-backdrop" id="report-modal" hidden>
+    <div class="modal-card modal-wide" role="dialog" aria-modal="true" aria-labelledby="report-modal-title">
+      <div class="modal-header">
+        <h3 id="report-modal-title">Trade Screenshot &amp; Confluence Report</h3>
+        <button class="modal-close" id="close-report-modal" type="button" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="modal-body" id="report-modal-body">
+        <!-- Populated dynamically -->
+      </div>
+    </div>
+  </div>
+
+  <!-- Telegram / Discord Screenshot Push Settings Modal -->
+  <div class="modal-backdrop" id="alerts-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="alerts-modal-title">
+      <div class="modal-header">
+        <h3 id="alerts-modal-title">Auto Trade Screenshot &amp; Report Alerts</h3>
+        <button class="modal-close" id="close-alerts-modal" type="button" aria-label="Close modal">&times;</button>
+      </div>
+      <form class="modal-body alerts-form" id="alerts-form">
+        <p class="form-help">
+          Receive an automatic chart screenshot PNG and full confluence report on Telegram or Discord whenever a trade opens, hits TP1, or closes.
+        </p>
+
+        <label class="check-row">
+          <input type="checkbox" id="cfg-enabled">
+          <span>Enable automatic screenshot delivery</span>
+        </label>
+
+        <div class="form-group">
+          <label for="cfg-tg-token">Telegram Bot Token (from @BotFather)</label>
+          <input type="text" id="cfg-tg-token" placeholder="123456789:ABCdef...">
+        </div>
+
+        <div class="form-group">
+          <label for="cfg-tg-chat">Telegram Chat ID (from @userinfobot)</label>
+          <input type="text" id="cfg-tg-chat" placeholder="e.g. 987654321">
+        </div>
+
+        <div class="form-group">
+          <label for="cfg-discord">Discord Webhook URL (optional)</label>
+          <input type="url" id="cfg-discord" placeholder="https://discord.com/api/webhooks/...">
+        </div>
+
+        <div class="check-grid">
+          <label class="check-row"><input type="checkbox" id="cfg-on-open" checked><span>On Open</span></label>
+          <label class="check-row"><input type="checkbox" id="cfg-on-tp1" checked><span>On TP1 Hit</span></label>
+          <label class="check-row"><input type="checkbox" id="cfg-on-close" checked><span>On Close</span></label>
+        </div>
+
+        <div class="form-status" id="alerts-form-status"></div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" id="test-alert-btn">Send Test Screenshot</button>
+          <button type="submit" class="btn-primary">Save Settings</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=20261229a"></script>
 </body>
 </html>
