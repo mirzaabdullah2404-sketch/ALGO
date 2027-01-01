@@ -1,0 +1,137 @@
+name: CI/CD — Validate & Deploy to Oracle Cloud
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "LiquiditySweepEA.ex5"
+      - "LiquiditySweepEA.mq5"
+      - "Include/**"
+      - "dashboard/**"
+      - "deploy_oracle/**"
+      - ".github/workflows/deploy-oracle.yml"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      force_restart_mt5:
+        description: "Force restart mt5-ea.service even if LiquiditySweepEA.ex5 is unchanged"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+concurrency:
+  group: oracle-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: CI — Validate EA Binary & Dashboard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify compiled LiquiditySweepEA.ex5 exists and is synced
+        run: |
+          test -s LiquiditySweepEA.ex5
+          test -s deploy_oracle/LiquiditySweepEA.ex5
+          cmp -s LiquiditySweepEA.ex5 deploy_oracle/LiquiditySweepEA.ex5 || {
+            echo "::error::LiquiditySweepEA.ex5 and deploy_oracle/LiquiditySweepEA.ex5 are out of sync!"
+            exit 1
+          }
+          echo "EA binary verified ($(stat -c%s LiquiditySweepEA.ex5) bytes, sha256=$(sha256sum LiquiditySweepEA.ex5 | awk '{print $1}'))"
+
+      - name: Verify dashboard/ and deploy_oracle/dashboard/ are in sync
+        run: |
+          diff -rq -x '__pycache__' -x '*.sqlite*' -x 'alerts_config.json' -x 'reports' dashboard deploy_oracle/dashboard || {
+            echo "::error::dashboard/ and deploy_oracle/dashboard/ are out of sync!"
+            exit 1
+          }
+
+      - name: Python syntax & import check
+        run: |
+          python3 -m py_compile dashboard/server.py dashboard/trade_reporter.py
+
+      - name: Shell script syntax check
+        run: |
+          bash -n deploy_oracle/install_oracle.sh
+          bash -n deploy_oracle/deploy_update.sh
+
+  deploy:
+    name: CD — Deploy to Oracle Cloud VPS
+    needs: validate
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Oracle deployment secrets
+        id: check_secrets
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+        run: |
+          if [ -z "$ORACLE_HOST" ] || [ -z "$ORACLE_SSH_KEY" ]; then
+            echo "::error::Missing GitHub Actions secrets. Add ORACLE_HOST and ORACLE_SSH_KEY (and optionally ORACLE_USER, default 'ubuntu') in Repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Configure SSH for Oracle Cloud VPS
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_PORT: ${{ secrets.ORACLE_PORT }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$ORACLE_SSH_KEY" > ~/.ssh/oracle_deploy_key
+          chmod 600 ~/.ssh/oracle_deploy_key
+          PORT="${ORACLE_PORT:-22}"
+          ssh-keyscan -p "$PORT" -H "$ORACLE_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Sync deployment bundle to Oracle Cloud VPS
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_PORT: ${{ secrets.ORACLE_PORT }}
+        run: |
+          USER_NAME="${ORACLE_USER:-ubuntu}"
+          PORT="${ORACLE_PORT:-22}"
+          tar \
+            --exclude='__pycache__' \
+            --exclude='*.sqlite*' \
+            --exclude='alerts_config.json' \
+            --exclude='reports' \
+            -czf - -C deploy_oracle . \
+          | ssh -i ~/.ssh/oracle_deploy_key -p "$PORT" -o BatchMode=yes -o ConnectTimeout=15 \
+            "${USER_NAME}@${ORACLE_HOST}" \
+            "rm -rf ~/deploy_oracle && mkdir -p ~/deploy_oracle && tar -xzf - -C ~/deploy_oracle"
+
+      - name: Run remote update & post-deploy health check
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_PORT: ${{ secrets.ORACLE_PORT }}
+          FORCE_RESTART_MT5: ${{ github.event.inputs.force_restart_mt5 || 'false' }}
+        run: |
+          USER_NAME="${ORACLE_USER:-ubuntu}"
+          PORT="${ORACLE_PORT:-22}"
+          ssh -i ~/.ssh/oracle_deploy_key -p "$PORT" -o BatchMode=yes -o ConnectTimeout=15 \
+            "${USER_NAME}@${ORACLE_HOST}" \
+            "sed -i 's/\r$//' ~/deploy_oracle/deploy_update.sh && chmod +x ~/deploy_oracle/deploy_update.sh && FORCE_RESTART_MT5='${FORCE_RESTART_MT5}' ~/deploy_oracle/deploy_update.sh ~/deploy_oracle"
+
+      - name: Clean up SSH key
+        if: always()
+        run: rm -f ~/.ssh/oracle_deploy_key

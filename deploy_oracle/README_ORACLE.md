@@ -36,3 +36,20 @@ ssh -i "C:\path\to\your-oracle-key.key" -L 5900:127.0.0.1:5900 ubuntu@<YOUR_ORAC
 3. Enable **Algo Trading** in the top toolbar.
 4. Drag **LiquiditySweepEA** from Navigator → Expert Advisors onto `EURUSD, H2` (`AllowLiveTrading = false`).
 5. Close VNC — `mt5-ea.service` and `liquidity-dashboard.service` keep running 24/7 and auto-restart on reboot.
+
+## 6. Automated CI/CD Deployment (GitHub Actions)
+Pushes to `main` (or manual runs from the **Actions** tab) automatically validate the EA binary + dashboard and deploy updates to your Oracle server via `.github/workflows/deploy-oracle.yml`.
+
+Add these secrets under **GitHub Repo → Settings → Secrets and variables → Actions → New repository secret**:
+
+| Secret | Required | Value |
+|---|---|---|
+| `ORACLE_HOST` | Yes | Your Oracle Cloud public IP address |
+| `ORACLE_SSH_KEY` | Yes | Full contents of your private SSH `.key` file (including `BEGIN`/`END` lines) |
+| `ORACLE_USER` | No | SSH username (defaults to `ubuntu`) |
+| `ORACLE_PORT` | No | SSH port (defaults to `22`) |
+
+### What CI/CD does on each deploy
+- **CI (`validate`)**: Verifies `LiquiditySweepEA.ex5` and `dashboard/` match `deploy_oracle/`, checks Python syntax (`server.py`, `trade_reporter.py`), and checks shell scripts (`bash -n`).
+- **CD (`deploy`)**: Syncs `deploy_oracle/` over SSH, backs up the previous `.ex5`, restarts `mt5-ea.service` only when `LiquiditySweepEA.ex5` changed (or `force_restart_mt5=true`), preserves `alerts_config.json`, `reports/`, and SQLite DBs, restarts `liquidity-dashboard.service`, and verifies `/api/status` + prints open trade status.
+
