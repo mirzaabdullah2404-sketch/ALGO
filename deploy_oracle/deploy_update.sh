@@ -51,7 +51,7 @@ if [ "$EA_CHANGED" = "true" ] || [ "$FORCE_RESTART_MT5" = "true" ]; then
     fi
 
     # Stop MT5 cleanly before replacing the .ex5 binary to avoid Wine file locks
-    if systemctl list-unit-files | grep -q "^mt5-ea.service"; then
+    if systemctl cat mt5-ea.service >/dev/null 2>&1; then
         echo "  -> Stopping mt5-ea.service..."
         sudo -n systemctl stop mt5-ea.service
         sleep 3
@@ -70,7 +70,7 @@ if [ "$EA_CHANGED" = "true" ] || [ "$FORCE_RESTART_MT5" = "true" ]; then
         done
     fi
 
-    if systemctl list-unit-files | grep -q "^mt5-ea.service"; then
+    if systemctl cat mt5-ea.service >/dev/null 2>&1; then
         echo "  -> Starting mt5-ea.service..."
         sudo -n systemctl start mt5-ea.service
     fi
