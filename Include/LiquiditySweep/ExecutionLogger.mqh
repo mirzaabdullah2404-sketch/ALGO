@@ -68,22 +68,29 @@ public:
    bool Init()
    {
       FolderCreate("LiquiditySweep");
-      // Truncate and create clean file for every test run
-      m_fileHandle = FileOpen(m_fileName, FILE_WRITE|FILE_CSV|FILE_ANSI, ",");
+      // Open in append mode so EA restarts never erase historical trade confluences
+      m_fileHandle = FileOpen(m_fileName, FILE_READ|FILE_WRITE|FILE_CSV|FILE_ANSI, ",");
       if(m_fileHandle == INVALID_HANDLE)
       {
          Print("[LOGGER ERROR] Failed to open CSV file: ", m_fileName);
          return false;
       }
 
-      // Write CSV Header
-      FileWriteString(m_fileHandle, "Timestamp,Symbol,Date,Stage,AsianHigh,AsianLow,Bias,QualZonesCount,"
-                                    "TapTime,TapPrice,SweepExtreme,MSSTime,MSSTF,MSSPrice,DispBody,"
-                                    "Fib618,Fib786,Fib700,PatternType,PatternTF,EntryPrice,StopLoss,LotSize,"
-                                    "IntendedRisk,ActualRisk,"
-                                    "OrderTicket,PosTicket,FillTime,FillPrice,ModTime,ModAction,"
-                                    "CloseTime,ClosePrice,PnL,SkipReason,Note\r\n");
-      FileFlush(m_fileHandle);
+      if(FileSize(m_fileHandle) == 0)
+      {
+         // Write CSV Header only when creating a new file
+         FileWriteString(m_fileHandle, "Timestamp,Symbol,Date,Stage,AsianHigh,AsianLow,Bias,QualZonesCount,"
+                                       "TapTime,TapPrice,SweepExtreme,MSSTime,MSSTF,MSSPrice,DispBody,"
+                                       "Fib618,Fib786,Fib700,PatternType,PatternTF,EntryPrice,StopLoss,LotSize,"
+                                       "IntendedRisk,ActualRisk,"
+                                       "OrderTicket,PosTicket,FillTime,FillPrice,ModTime,ModAction,"
+                                       "CloseTime,ClosePrice,PnL,SkipReason,Note\r\n");
+         FileFlush(m_fileHandle);
+      }
+      else
+      {
+         FileSeek(m_fileHandle, 0, SEEK_END);
+      }
 
       return true;
    }
