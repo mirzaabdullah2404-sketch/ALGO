@@ -71,8 +71,30 @@ public:
    bool IsStoppedOutToday() const { return m_stoppedOutToday; }
    ulong GetOrderTicket() const   { return m_orderTicket; }
    ulong GetPosTicket() const     { return m_posTicket; }
+   bool IsBullish() const         { return m_isBullish; }
+   double GetEntryPrice() const   { return m_entryPrice; }
+   double GetInitialSL() const    { return m_initialSL; }
    double GetTP1Price() const     { return m_tp1Price; }
    double GetTP2Price() const     { return m_tp2Price; }
+   bool IsPartialClosed() const   { return m_partialClosed; }
+   bool IsBreakevenSet() const    { return m_breakevenSet; }
+
+   //--- Attach an existing live position (carryover across daily reset or EA restart)
+   void AttachExistingPosition(ulong posTicket, bool isBullish, double entryPrice, double initialSL,
+                               double tp1Price, double tp2Price, bool partialClosed, bool breakevenSet)
+   {
+      m_orderTicket   = posTicket;
+      m_posTicket     = posTicket;
+      m_isBullish     = isBullish;
+      m_entryPrice    = entryPrice;
+      m_initialSL     = initialSL;
+      m_riskDist      = MathAbs(entryPrice - initialSL);
+      m_tp1Price      = tp1Price;
+      m_tp2Price      = tp2Price;
+      m_sweepExtreme  = initialSL;
+      m_partialClosed = partialClosed;
+      m_breakevenSet  = breakevenSet;
+   }
 
    //--- Register newly placed pending limit order
    void RegisterPendingOrder(ulong orderTicket, bool isBullish, double entryPrice, double slPrice, double sweepExtreme)
@@ -129,10 +151,15 @@ public:
       if(currentServerTime >= kzEndTime)
       {
          string err = "";
-         CTradeExecution::CancelPendingOrder(m_orderTicket, "24:00 Server Time Kill Zone Ended", err);
-         actionDesc = "Cancelled at 24:00 server time";
-         m_orderTicket = 0;
-         return -1;
+         if(CTradeExecution::CancelPendingOrder(m_orderTicket, "24:00 Server Time Kill Zone Ended", err) || !OrderSelect(m_orderTicket))
+         {
+            actionDesc = "Cancelled at 24:00 server time";
+            m_orderTicket = 0;
+            return -1;
+         }
+         // Market closed during rollover: keep order tracked so caller cancels once market reopens
+         actionDesc = "Pending cancel retry (market closed)";
+         return 0;
       }
 
       // Check candle close beyond sweep extreme on 1M
@@ -146,10 +173,13 @@ public:
          {
             string err = "";
             string reason = StringFormat("Candle close (%.5f) breached sweep extreme (%.5f)", m1Rates[1].close, m_sweepExtreme);
-            CTradeExecution::CancelPendingOrder(m_orderTicket, reason, err);
-            actionDesc = reason;
-            m_orderTicket = 0;
-            return -1;
+            if(CTradeExecution::CancelPendingOrder(m_orderTicket, reason, err) || !OrderSelect(m_orderTicket))
+            {
+               actionDesc = reason;
+               m_orderTicket = 0;
+               return -1;
+            }
+            return 0;
          }
       }
 
@@ -169,9 +199,8 @@ public:
          // Position has closed (either by SL, TP, or broker)
          actionDesc = StringFormat("Position #%I64u closed", m_posTicket);
 
-         // Check if closed at loss (Stop out) or profit/BE
-         datetime todayStart = StringToTime(TimeToString(TimeCurrent(), TIME_DATE) + " 00:00:00");
-         if(HistorySelect(todayStart, TimeCurrent()))
+         // Check deal history across full position lifetime (works for overnight carryover trades)
+         if(HistorySelectByPosition((long)m_posTicket))
          {
             int dTotal = HistoryDealsTotal();
             double totalPnl = 0.0;

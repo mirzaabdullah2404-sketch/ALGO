@@ -80,6 +80,14 @@ private:
    bool                 m_tp1HitFlag;
    string               m_setupJson;
 
+   // Overnight / Startup Carryover Position & Pending Cancel Protection (never wiped by ResetSession)
+   CTradeManager        m_carryoverMgr;
+   ulong                m_carryoverOrderTicket;
+   datetime             m_carryoverFillTime;
+   double               m_carryoverVol;
+   bool                 m_carryoverTP1Hit;
+   string               m_carryoverSetupJson;
+
    // Day tracking
    datetime             m_lastCycleMidnight;
    int                  m_dailyTradesCount;
@@ -88,7 +96,9 @@ private:
 public:
    CSymbolStateMachine() : m_symbol(""), m_state(STATE_WAIT_ASIAN), m_biasStr("NONE"), m_timeMgr(NULL),
                            m_execLogger(NULL), m_lastCycleMidnight(0), m_dailyTradesCount(0),
-                           m_lastStatusMessage("Uninitialized") {}
+                           m_lastStatusMessage("Uninitialized"), m_carryoverOrderTicket(0),
+                           m_carryoverFillTime(0), m_carryoverVol(0.0), m_carryoverTP1Hit(false),
+                           m_carryoverSetupJson("") {}
 
    void Init(string symbol, const SymbolConfig &cfg, CTimeManager *timeMgr, CExecutionLogger *logger)
    {
@@ -102,8 +112,15 @@ public:
       m_lastStatusMessage = "Initialized";
 
       m_tradeMgr.Init(m_symbol, InpMagicNumber);
+      m_carryoverMgr.Init(m_symbol, InpMagicNumber);
+      m_carryoverOrderTicket = 0;
+      m_carryoverFillTime    = 0;
+      m_carryoverVol         = 0.0;
+      m_carryoverTP1Hit      = false;
+      m_carryoverSetupJson   = "";
       m_m3.Init(m_symbol, 200, 30.0, 5, 3);
       ResetSession();
+      RecoverOpenPositionOnInit();
    }
 
    void ResetSession()
@@ -172,6 +189,9 @@ public:
       if(m_symbol == "" || m_cfg.isTradeDisabled || m_cfg.isIndex)
          return;
 
+      // 0. Always manage any overnight carryover open position or pending rollover cancellation
+      ProcessCarryover(currentServerTime);
+
       // 1. Check for Daily Reset (20:00 NY)
       datetime cycleMidnightNY = (m_timeMgr != NULL ? m_timeMgr.GetCurrentTradingCycleNYMidnight(currentServerTime) : 0);
       if(m_lastCycleMidnight != 0 && cycleMidnightNY != m_lastCycleMidnight)
@@ -218,8 +238,192 @@ public:
    }
 
 private:
+   void RecoverOpenPositionOnInit()
+   {
+      int total = PositionsTotal();
+      for(int i = 0; i < total; i++)
+      {
+         ulong posTicket = PositionGetTicket(i);
+         if(posTicket == 0) continue;
+         if(PositionGetString(POSITION_SYMBOL) != m_symbol) continue;
+         if(PositionGetInteger(POSITION_MAGIC) != (long)InpMagicNumber) continue;
+
+         bool isBull      = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+         double entryPx   = PositionGetDouble(POSITION_PRICE_OPEN);
+         double curSL     = PositionGetDouble(POSITION_SL);
+         double vol       = PositionGetDouble(POSITION_VOLUME);
+         datetime openTm  = (datetime)PositionGetInteger(POSITION_TIME);
+
+         double initialSL = curSL;
+         bool partialDone = false;
+         bool beDone      = (curSL > 0.0 && MathAbs(curSL - entryPx) <= m_cfg.pointSize * 5.0);
+
+         if(HistorySelectByPosition((long)posTicket))
+         {
+            int dTotal = HistoryDealsTotal();
+            int outCount = 0;
+            for(int d = 0; d < dTotal; d++)
+            {
+               ulong dt = HistoryDealGetTicket(d);
+               if(dt == 0) continue;
+               long de = HistoryDealGetInteger(dt, DEAL_ENTRY);
+               if(de == DEAL_ENTRY_IN)
+               {
+                  ulong ord = (ulong)HistoryDealGetInteger(dt, DEAL_ORDER);
+                  if(ord > 0 && HistoryOrderSelect(ord))
+                  {
+                     double origSL = HistoryOrderGetDouble(ord, ORDER_SL);
+                     if(origSL > 0.0) initialSL = origSL;
+                  }
+               }
+               else if(de == DEAL_ENTRY_OUT || de == DEAL_ENTRY_INOUT)
+               {
+                  outCount++;
+               }
+            }
+            if(outCount > 0) partialDone = true;
+         }
+
+         if(initialSL <= 0.0) initialSL = curSL;
+         double riskDist = MathAbs(entryPx - initialSL);
+         if(riskDist <= 0.0) continue;
+
+         int digits = (m_cfg.digits > 0 ? m_cfg.digits : 5);
+         double tp1 = NormalizeDouble((isBull ? entryPx + InpTP1_RR * riskDist : entryPx - InpTP1_RR * riskDist), digits);
+         double tp2 = NormalizeDouble((isBull ? entryPx + InpTP2_RR * riskDist : entryPx - InpTP2_RR * riskDist), digits);
+
+         m_carryoverMgr.AttachExistingPosition(posTicket, isBull, entryPx, initialSL, tp1, tp2, partialDone, beDone);
+         m_carryoverFillTime  = openTm;
+         m_carryoverVol       = vol;
+         m_carryoverTP1Hit    = partialDone;
+         m_carryoverSetupJson = "";
+
+         PrintFormat("[CARRYOVER RECOVERED] %s Pos #%I64u | Entry: %.*f | SL: %.*f | TP1: %.*f | TP2: %.*f",
+                     m_symbol, posTicket, digits, entryPx, digits, curSL, digits, tp1, digits, tp2);
+         break;
+      }
+   }
+
+   void ProcessCarryover(datetime currentServerTime)
+   {
+      // 1. Retry cancelling any stale rollover order that hit [Market closed] at 24:00
+      if(m_carryoverOrderTicket > 0)
+      {
+         string err = "";
+         if(CTradeExecution::CancelPendingOrder(m_carryoverOrderTicket, "Post-rollover cleanup of expired limit order", err) ||
+            !OrderSelect(m_carryoverOrderTicket))
+         {
+            m_carryoverOrderTicket = 0;
+         }
+      }
+
+      // 2. Manage carryover overnight / recovered open position until TP1/TP2/SL close
+      ulong carryPos = m_carryoverMgr.GetPosTicket();
+      if(carryPos == 0) return;
+
+      bool isBull   = m_carryoverMgr.IsBullish();
+      double entry  = m_carryoverMgr.GetEntryPrice();
+      double initSL = m_carryoverMgr.GetInitialSL();
+      double tp1    = m_carryoverMgr.GetTP1Price();
+      double tp2    = m_carryoverMgr.GetTP2Price();
+      int dirVal    = (isBull ? 0 : 1);
+
+      string actionDesc = "";
+      bool stillActive = m_carryoverMgr.ManagePosition(actionDesc);
+      if(!stillActive)
+      {
+         double realizedPnl = 0.0;
+         double exitPrice   = 0.0;
+         datetime exitTime  = currentServerTime;
+         if(HistorySelectByPosition((long)carryPos))
+         {
+            int deals = HistoryDealsTotal();
+            for(int d = 0; d < deals; d++)
+            {
+               ulong dTicket = HistoryDealGetTicket(d);
+               if(dTicket > 0)
+               {
+                  realizedPnl += HistoryDealGetDouble(dTicket, DEAL_PROFIT) +
+                                 HistoryDealGetDouble(dTicket, DEAL_SWAP) +
+                                 HistoryDealGetDouble(dTicket, DEAL_COMMISSION);
+                  long dEntry = HistoryDealGetInteger(dTicket, DEAL_ENTRY);
+                  if(dEntry == DEAL_ENTRY_OUT || dEntry == DEAL_ENTRY_INOUT)
+                  {
+                     double p = HistoryDealGetDouble(dTicket, DEAL_PRICE);
+                     datetime dt = (datetime)HistoryDealGetInteger(dTicket, DEAL_TIME);
+                     if(p > 0.0) exitPrice = p;
+                     if(dt > 0)  exitTime  = dt;
+                  }
+               }
+            }
+         }
+         int tp1Hit = (m_carryoverTP1Hit || StringFind(actionDesc, "TP1") >= 0) ? 1 : 0;
+         int tp2Hit = (StringFind(actionDesc, "Hit TP2") >= 0) ? 1 : 0;
+         int slHit  = (StringFind(actionDesc, "stopped out") >= 0 || realizedPnl < 0.0) ? 1 : 0;
+         string closeReason = (tp2Hit == 1 ? "TP2" : (tp1Hit == 1 && slHit == 0 ? "TP1" : (slHit == 1 ? "SL" : "CLOSED")));
+         if(exitPrice <= 0.0)
+         {
+            if(tp2Hit == 1 && tp2 > 0.0) exitPrice = tp2;
+            else if(tp1Hit == 1 && tp1 > 0.0) exitPrice = tp1;
+         }
+
+         LogTradeEvent(carryPos, m_symbol, dirVal, entry, initSL, tp1, tp2,
+                       m_carryoverVol, realizedPnl, "CLOSED",
+                       m_carryoverFillTime, exitPrice, exitTime, closeReason, tp1Hit, tp2Hit, slHit, m_carryoverSetupJson);
+
+         if(m_execLogger != NULL)
+         {
+            ExecutionStageRecord logRec;
+            ZeroMemory(logRec);
+            logRec.timestamp  = currentServerTime;
+            logRec.symbol     = m_symbol;
+            logRec.dateStr    = TimeToString(currentServerTime, TIME_DATE);
+            logRec.stage      = "POSITION_CLOSED";
+            logRec.posTicket  = carryPos;
+            logRec.closeTime  = exitTime;
+            logRec.closePrice = exitPrice;
+            logRec.pnl        = realizedPnl;
+            logRec.note       = actionDesc;
+            m_execLogger.LogStage(logRec);
+         }
+         m_carryoverTP1Hit = false;
+         m_carryoverSetupJson = "";
+      }
+      else if(StringFind(actionDesc, "Hit TP1") >= 0)
+      {
+         m_carryoverTP1Hit = true;
+         LogTradeEvent(carryPos, m_symbol, dirVal, entry, entry, tp1, tp2,
+                       m_carryoverVol, 0.0, "OPEN",
+                       m_carryoverFillTime, 0.0, 0, "TP1_HIT_BE", 1, 0, 0, m_carryoverSetupJson);
+      }
+   }
+
    void PerformDailyReset(datetime currentServerTime, datetime newCycleMidnight)
    {
+      // Hand off any live overnight position into m_carryoverMgr before clearing daily session state
+      ulong livePos = m_tradeMgr.GetPosTicket();
+      if(livePos > 0 && PositionSelectByTicket(livePos))
+      {
+         m_carryoverMgr.AttachExistingPosition(livePos, m_tradeMgr.IsBullish(), m_entryPrice, m_slPrice,
+                                               m_cachedTP1, m_cachedTP2,
+                                               m_tradeMgr.IsPartialClosed(), m_tradeMgr.IsBreakevenSet());
+         m_carryoverFillTime  = m_fillTime;
+         m_carryoverVol       = m_lotSize;
+         m_carryoverTP1Hit    = m_tp1HitFlag;
+         m_carryoverSetupJson = m_setupJson;
+         PrintFormat("[CARRYOVER] %s Preserved live Pos #%I64u across daily reset", m_symbol, livePos);
+      }
+
+      // Cancel or hand off any unfilled pending order so rollover Market Closed never orphans it
+      if(m_orderTicket > 0 && OrderSelect(m_orderTicket))
+      {
+         string err = "";
+         if(!CTradeExecution::CancelPendingOrder(m_orderTicket, "Daily Reset Pending Order Cleanup", err) && OrderSelect(m_orderTicket))
+         {
+            m_carryoverOrderTicket = m_orderTicket;
+         }
+      }
+
       ResetSession();
       m_dailyTradesCount  = 0;
       m_lastStatusMessage = "Daily Reset (New Day)";

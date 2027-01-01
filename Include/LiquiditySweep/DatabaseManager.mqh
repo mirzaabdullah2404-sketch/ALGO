@@ -577,6 +577,160 @@ bool SyncRecentCandlesTF(string symbol, ENUM_TIMEFRAMES tf, string tfStr, int co
 }
 
 //+------------------------------------------------------------------+
+//| Update Live Floating PnL on Open Trades in SQLite (1s telemetry) |
+//+------------------------------------------------------------------+
+void UpdateOpenTradesLivePnL(ulong magic)
+{
+   if(g_dbHandle == INVALID_HANDLE) return;
+
+   int total = PositionsTotal();
+   if(total <= 0) return;
+
+   int req = DatabasePrepare(g_dbHandle, "UPDATE trades SET pnl = ?1 WHERE ticket = ?2 AND status = 'OPEN';");
+   if(req == INVALID_HANDLE) return;
+
+   for(int i = 0; i < total; i++)
+   {
+      ulong posTicket = PositionGetTicket(i);
+      if(posTicket == 0) continue;
+      if(PositionGetInteger(POSITION_MAGIC) != (long)magic) continue;
+
+      double livePnl = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+      DatabaseReset(req);
+      if(DatabaseBind(req, 0, livePnl) && DatabaseBind(req, 1, (long)posTicket))
+         DatabaseRead(req);
+   }
+   DatabaseFinalize(req);
+}
+
+//+------------------------------------------------------------------+
+//| Reconcile MT5 Deal History & Open Positions into SQLite on Startup|
+//+------------------------------------------------------------------+
+void SyncBrokerHistoryToDB(ulong magic)
+{
+   if(g_dbHandle == INVALID_HANDLE) return;
+
+   if(HistorySelect(0, TimeCurrent()))
+   {
+      ulong posIds[];
+      int posCount = 0;
+      int deals = HistoryDealsTotal();
+
+      for(int d = 0; d < deals; d++)
+      {
+         ulong dTicket = HistoryDealGetTicket(d);
+         if(dTicket == 0) continue;
+         if(HistoryDealGetInteger(dTicket, DEAL_MAGIC) != (long)magic) continue;
+
+         ulong pid = (ulong)HistoryDealGetInteger(dTicket, DEAL_POSITION_ID);
+         if(pid == 0) continue;
+
+         bool seen = false;
+         for(int j = 0; j < posCount; j++)
+         {
+            if(posIds[j] == pid) { seen = true; break; }
+         }
+         if(!seen)
+         {
+            ArrayResize(posIds, posCount + 1);
+            posIds[posCount] = pid;
+            posCount++;
+         }
+      }
+
+      for(int p = 0; p < posCount; p++)
+      {
+         ulong pid = posIds[p];
+         if(PositionSelectByTicket(pid)) continue; // Still open; handled below
+
+         // Check if trades already has a CLOSED record with non-zero exit_price
+         bool alreadyClosed = false;
+         int chk = DatabasePrepare(g_dbHandle, "SELECT status, exit_price FROM trades WHERE ticket = ?1 LIMIT 1;");
+         if(chk != INVALID_HANDLE)
+         {
+            if(DatabaseBind(chk, 0, (long)pid) && DatabaseRead(chk))
+            {
+               string st = "";
+               double ep = 0.0;
+               DatabaseColumnText(chk, 0, st);
+               DatabaseColumnDouble(chk, 1, ep);
+               if(st == "CLOSED" && ep > 0.0) alreadyClosed = true;
+            }
+            DatabaseFinalize(chk);
+         }
+         if(alreadyClosed) continue;
+
+         if(!HistorySelectByPosition((long)pid)) continue;
+
+         string sym = "";
+         int dirVal = 0;
+         double entryPx = 0.0, exitPx = 0.0, vol = 0.0, totalPnl = 0.0, sl = 0.0, tp1 = 0.0, tp2 = 0.0;
+         datetime entryTime = 0, exitTime = 0;
+         int outDeals = 0;
+
+         int pdTotal = HistoryDealsTotal();
+         for(int d = 0; d < pdTotal; d++)
+         {
+            ulong dt = HistoryDealGetTicket(d);
+            if(dt == 0) continue;
+            long dEntry = HistoryDealGetInteger(dt, DEAL_ENTRY);
+            long dType  = HistoryDealGetInteger(dt, DEAL_TYPE);
+            if(sym == "") sym = HistoryDealGetString(dt, DEAL_SYMBOL);
+
+            totalPnl += HistoryDealGetDouble(dt, DEAL_PROFIT) +
+                        HistoryDealGetDouble(dt, DEAL_SWAP) +
+                        HistoryDealGetDouble(dt, DEAL_COMMISSION);
+
+            if(dEntry == DEAL_ENTRY_IN)
+            {
+               dirVal    = (dType == DEAL_TYPE_BUY ? 0 : 1);
+               entryPx   = HistoryDealGetDouble(dt, DEAL_PRICE);
+               vol       = HistoryDealGetDouble(dt, DEAL_VOLUME);
+               entryTime = (datetime)HistoryDealGetInteger(dt, DEAL_TIME);
+               ulong ord = (ulong)HistoryDealGetInteger(dt, DEAL_ORDER);
+               if(ord > 0 && HistoryOrderSelect(ord))
+               {
+                  sl = HistoryOrderGetDouble(ord, ORDER_SL);
+               }
+            }
+            else if(dEntry == DEAL_ENTRY_OUT || dEntry == DEAL_ENTRY_INOUT)
+            {
+               double px = HistoryDealGetDouble(dt, DEAL_PRICE);
+               datetime tm = (datetime)HistoryDealGetInteger(dt, DEAL_TIME);
+               if(px > 0.0) exitPx = px;
+               if(tm > 0)   exitTime = tm;
+               outDeals++;
+            }
+         }
+
+         if(sym == "" || entryPx <= 0.0 || outDeals == 0) continue;
+
+         int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+         if(digits <= 0) digits = 5;
+         if(sl > 0.0)
+         {
+            double rDist = MathAbs(entryPx - sl);
+            tp1 = NormalizeDouble((dirVal == 0 ? entryPx + InpTP1_RR * rDist : entryPx - InpTP1_RR * rDist), digits);
+            tp2 = NormalizeDouble((dirVal == 0 ? entryPx + InpTP2_RR * rDist : entryPx - InpTP2_RR * rDist), digits);
+         }
+
+         int slHit  = (totalPnl < 0.0 ? 1 : 0);
+         int tp2Hit = (totalPnl > 0.0 && tp2 > 0.0 && ((dirVal == 0 && exitPx >= tp2 - SymbolInfoDouble(sym, SYMBOL_POINT) * 15) ||
+                                                       (dirVal == 1 && exitPx <= tp2 + SymbolInfoDouble(sym, SYMBOL_POINT) * 15))) ? 1 : 0;
+         int tp1Hit = (totalPnl > 0.0 && (outDeals > 1 || tp2Hit == 1 || (tp1 > 0.0 && ((dirVal == 0 && exitPx >= tp1 - SymbolInfoDouble(sym, SYMBOL_POINT) * 15) ||
+                                                                                         (dirVal == 1 && exitPx <= tp1 + SymbolInfoDouble(sym, SYMBOL_POINT) * 15))))) ? 1 : 0;
+         string reason = (tp2Hit == 1 ? "TP2" : (tp1Hit == 1 ? "TP1" : (slHit == 1 ? "SL" : "CLOSED")));
+
+         LogTradeEvent(pid, sym, dirVal, entryPx, sl, tp1, tp2, vol, totalPnl, "CLOSED",
+                       entryTime, exitPx, exitTime, reason, tp1Hit, tp2Hit, slHit, "");
+      }
+   }
+
+   // Ensure all currently open positions exist in SQLite with current floating PnL
+   UpdateOpenTradesLivePnL(magic);
+}
+
+//+------------------------------------------------------------------+
 //| Close Database                                                   |
 //+------------------------------------------------------------------+
 void CloseDatabase()

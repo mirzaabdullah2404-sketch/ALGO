@@ -37,9 +37,9 @@ public:
       entryPrice = NormalizeDouble(entryPrice, digits);
       slPrice    = NormalizeDouble(slPrice, digits);
 
-      // Compute initial TP at 1:3 R:R
+      // Compute broker hard TP at InpTP2_RR (2:1 by default) so broker TP matches TP2 target
       double riskDist = MathAbs(entryPrice - slPrice);
-      double tpPrice = (isBullish ? (entryPrice + 3.0 * riskDist) : (entryPrice - 3.0 * riskDist));
+      double tpPrice = (isBullish ? (entryPrice + InpTP2_RR * riskDist) : (entryPrice - InpTP2_RR * riskDist));
       tpPrice = NormalizeDouble(tpPrice, digits);
 
       ENUM_ORDER_TYPE orderType = (isBullish ? ORDER_TYPE_BUY_LIMIT : ORDER_TYPE_SELL_LIMIT);
@@ -103,6 +103,11 @@ public:
    static bool CancelPendingOrder(ulong orderTicket, string reason, string &errorMsg)
    {
       if(orderTicket == 0) return false;
+      if(!OrderSelect(orderTicket))
+      {
+         errorMsg = "Order no longer pending";
+         return true; // Already filled or gone
+      }
 
       MqlTradeRequest request;
       MqlTradeResult  result;

@@ -411,15 +411,21 @@ def fetch_latest_status():
         conn.close()
         if row:
             ts, bal, eq, margin, free_m = row
+            start_bal = round(float(bal) - float(stats["netPnL"]), 2)
+            floating = round(eq - bal, 2)
+            total_acc_pnl = round(eq - start_bal, 2)
             return {
                 "connected": True,
                 "server": "MetaTrader 5 Demo",
                 "lastHeartbeat": ts,
-                "balance": bal,
-                "equity": eq,
-                "margin": margin,
-                "freeMargin": free_m,
-                "pnl": round(eq - bal, 2),
+                "initialCapital": start_bal,
+                "balance": round(bal, 2),
+                "equity": round(eq, 2),
+                "margin": round(margin, 2),
+                "freeMargin": round(free_m, 2),
+                "pnl": floating,
+                "floatingPnL": floating,
+                "totalAccountPnL": total_acc_pnl,
                 "openTrades": stats["openTrades"],
                 "closedTrades": stats["closedTrades"],
                 "winRate": stats["winRate"],
@@ -434,11 +440,14 @@ def fetch_latest_status():
         "connected": True,
         "server": "MetaTrader 5 Demo",
         "lastHeartbeat": int(time.time()),
+        "initialCapital": 100.00,
         "balance": 100.00,
         "equity": 100.00,
         "margin": 0.0,
         "freeMargin": 100.00,
         "pnl": 0.0,
+        "floatingPnL": 0.0,
+        "totalAccountPnL": 0.0,
         "openTrades": stats["openTrades"],
         "closedTrades": stats["closedTrades"],
         "winRate": stats["winRate"],
@@ -837,6 +846,20 @@ def fetch_trades():
                         "time": p.time,
                         "entryTime": p.time,
                     })
+
+    # 3. If SQLite has exactly 1 OPEN trade with pnl == 0.0 (pre-sync), reflect account floating PnL
+    open_items = [item for item in raw_list if item.get("status") == "OPEN"]
+    if len(open_items) == 1 and abs(float(open_items[0].get("pnl") or 0.0)) < 0.005:
+        try:
+            conn = sqlite3.connect(f"file:{db_p}?mode=ro", uri=True, timeout=2.0)
+            eq_row = conn.execute("SELECT balance, equity FROM equity ORDER BY timestamp DESC LIMIT 1").fetchone()
+            conn.close()
+            if eq_row:
+                fl = round(float(eq_row[1]) - float(eq_row[0]), 2)
+                if abs(fl) >= 0.01:
+                    open_items[0]["pnl"] = fl
+        except Exception:
+            pass
 
     return [_enrich_trade_row(r, log_map) for r in raw_list]
 

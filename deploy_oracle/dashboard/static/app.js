@@ -840,6 +840,10 @@ function setupModalsAndForms() {
 function updateTelemetry(data) {
   if (!data) return;
 
+  if (data.initialCapital !== undefined) {
+    const capEl = document.getElementById("stat-initial-capital");
+    if (capEl) capEl.textContent = `$${Number(data.initialCapital).toFixed(2)}`;
+  }
   document.getElementById("stat-balance").textContent = `$${data.balance.toFixed(2)}`;
   document.getElementById("stat-equity").textContent = `$${data.equity.toFixed(2)}`;
   document.getElementById("stat-free-margin").textContent = `$${data.freeMargin.toFixed(2)}`;
@@ -857,9 +861,16 @@ function updateTelemetry(data) {
   netElem.textContent = `${data.netPnL >= 0 ? "+" : ""}$${data.netPnL.toFixed(2)}`;
   netElem.className = `metric-val ${data.netPnL >= 0 ? "text-bull" : "text-bear"}`;
 
+  const totEl = document.getElementById("stat-total-pnl");
+  const totVal = data.totalAccountPnL !== undefined ? Number(data.totalAccountPnL) : (data.netPnL + floating);
+  if (totEl) {
+    totEl.textContent = `${totVal >= 0 ? "+" : ""}$${totVal.toFixed(2)}`;
+    totEl.className = `metric-val ${totVal >= 0 ? "text-bull" : "text-bear"}`;
+  }
+
   if (mobPnl) {
-    mobPnl.textContent = `${data.netPnL >= 0 ? "+" : ""}$${data.netPnL.toFixed(2)}`;
-    mobPnl.className = data.netPnL >= 0 ? "text-bull" : "text-bear";
+    mobPnl.textContent = `${totVal >= 0 ? "+" : ""}$${totVal.toFixed(2)}`;
+    mobPnl.className = totVal >= 0 ? "text-bull" : "text-bear";
   }
 
   document.getElementById("stat-win-rate").textContent = `${data.winRate.toFixed(1)}%`;

@@ -122,13 +122,14 @@ int OnInit()
       return INIT_FAILED;
    }
 
-   // 5. Initialize SQLite Dashboard Bridge
+   // 5. Initialize SQLite Dashboard Bridge & Reconcile Broker History
    if(!InitDatabase("LiquiditySweep.sqlite"))
    {
       Print("[INIT WARNING] Could not initialize SQLite DatabaseManager.");
    }
    else
    {
+      SyncBrokerHistoryToDB(InpMagicNumber);
       LogEquitySnapshot(true);
    }
 
@@ -190,6 +191,7 @@ void OnTimer()
 
       bool inTx = BeginDbTransaction();
       LogEquitySnapshot();
+      UpdateOpenTradesLivePnL(InpMagicNumber);
 
       bool chartUpdated = false;
       for(int i = 0; i < g_symbolCount; i++)
